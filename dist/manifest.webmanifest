@@ -1,0 +1,20 @@
+{
+  "background_color": "#FAF6F0",
+  "description": "Simulator kehidupan Malaysia",
+  "display": "standalone",
+  "icons": [
+    {
+      "purpose": "any",
+      "sizes": "any",
+      "src": "./hidupku_logo_cutout.png",
+      "type": "image/png"
+    }
+  ],
+  "lang": "ms",
+  "name": "HidupKuMY",
+  "scope": "./",
+  "short_name": "HidupKuMY",
+  "start_url": "./",
+  "theme_color": "#FAF6F0",
+  "version": "1.0.0"
+}
