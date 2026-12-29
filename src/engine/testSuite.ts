@@ -15,16 +15,22 @@ import { runHseTests } from "./hse";
 import { runStoryTests } from "./storyEngine";
 import { validatePlayerName, shortNameOf, parsePersonNameCore } from "./names";
 import { ensureAntagonistState, tickAntagonistYear } from "./antagonist";
+import { ensureStorylineState, tickStorylineMonth } from "./storylineGenerator";
 import { mulberry32 } from "./rng";
 
 export type EnginePipeline = {
   newGame: (...args: any[]) => any;
+  autoNewGame?: (...args: any[]) => any;
   ageUp: (g: any) => any;
   advanceMonth: (g: any) => any;
   choose: (g: any, idx: number) => any;
   migrateSave: (raw: any) => any;
   choiceLockReason: (g: any, c: any) => string | null;
   clone: (g: any) => any;
+  storylineEngine?: {
+    validateGeneratedLife?: (g: any) => { ok: boolean; reasons: string[] };
+    [k: string]: any;
+  };
 };
 export type EngineTestResult = { name: string; violations: number; detail: string };
 
@@ -347,6 +353,35 @@ export function runEngineTestSuite(p: EnginePipeline): EngineTestResult[] {
     if (state.events.length !== eventsAfterFirst) v++;
     push("Antagonist Engine: migrasi save lama, pemeliharaan NPC & tick idempotent",
       v, `events=${eventsAfterFirst}, secondSkipped=${second.skipped}`);
+  }
+  { /* Storyline Generator v2: autoNewGame, 5-axis validation, recovery, save/load, 3-layer Story Engine */
+    let v = 0;
+    const gA = p.newGame("", "Perempuan", "Selangor", "M40", 16,
+      "Rawak", undefined, "Petaling", { rngSeed: 112233, seed: 112233, rngState: 112233 });
+    const gB = p.newGame("", "Perempuan", "Selangor", "M40", 16,
+      "Rawak", undefined, "Petaling", { rngSeed: 112233, seed: 112233, rngState: 112233 });
+    if (!gA.storyline?.generated || !gA.storyline?.lifeBackground) v++;
+    if (gA.storyline?.signature !== gB.storyline?.signature) v++;
+    /* Reload MUST preserve exact storyline without regenerating */
+    const reloaded = p.migrateSave(JSON.parse(JSON.stringify(gA)));
+    if (reloaded.storyline?.signature !== gA.storyline?.signature) v++;
+    if (reloaded.storyline?.worldSeed !== gA.storyline?.worldSeed) v++;
+    /* Legacy save without storyline gets non-regenerating marker */
+    const legacy = JSON.parse(JSON.stringify(gA));
+    delete legacy.storyline;
+    const migrated = p.migrateSave(legacy);
+    if (ensureStorylineState(migrated)?.generated !== false) v++;
+    /* Monthly tick idempotence + 3-layer narrative sync */
+    const first = tickStorylineMonth(reloaded);
+    const second = tickStorylineMonth(reloaded);
+    if (first.skipped || !second.skipped) v++;
+    if (p.autoNewGame) {
+      const autoG = p.autoNewGame(undefined, { rngSeed: 998877, seed: 998877, rngState: 998877 });
+      if (!autoG.storyline?.generated || !autoG.storyline?.autoStarted) v++;
+      if (!p.storylineEngine?.validateGeneratedLife?.(autoG)?.ok) v++;
+    }
+    push("Storyline Generator v2: autoNewGame, 5-paksi serasi, save/load & tick bulanan idempotent",
+      v, `sig=${gA.storyline?.signature}, secondSkipped=${second.skipped}`);
   }
   return tests;
 }

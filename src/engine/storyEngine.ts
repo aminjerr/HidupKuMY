@@ -35,14 +35,39 @@ export type StoryRecord = {
   decisions: StoryDecision[]; consequences: StoryConsequence[];
   relatedEvents: string[]; endReason: string;
 };
+export type StoryNarrativeLayer = "micro" | "life" | "world";
+export type StoryEmotionTone = "tenang" | "hangat" | "tertekan" | "tegang" | "bangga" | "harapan" | "sedih";
+export type StorySourceEngine = "story" | "storyline" | "antagonist" | "world" | "hse";
+export type StoryArchiveEntry = {
+  id: string;
+  age: number;
+  month: number;
+  layer: StoryNarrativeLayer;
+  category: string;
+  sourceEngine: StorySourceEngine;
+  tone: StoryEmotionTone;
+  voice: string;
+  summary: string;
+  actorIds: string[];
+};
+
 export type StoryState = {
   version: number; seq: number; active: StoryRecord[]; history: StoryRecord[];
   templateCooldownUntil: Record<string, number>;
   participantCooldownUntil: Record<string, number>;
   counters: { started: number; completed: number; cancelled: number; decisions: number };
+  layers?: {
+    micro: StoryArchiveEntry[];
+    life: StoryArchiveEntry[];
+    world: StoryArchiveEntry[];
+  };
+  archive?: StoryArchiveEntry[];
+  syncedEventIds?: string[];
+  lastLayerSyncTick?: string;
 };
 export const STORY_CAPS = { active: 6, history: 40, decisions: 8,
-  consequences: 12, participants: 4, cooldownEntries: 60, maxYears: 4 };
+  consequences: 12, participants: 4, cooldownEntries: 60, maxYears: 4,
+  layerItems: 24, archiveItems: 60, syncedIds: 80 };
 
 const clamp100 = (v: unknown, fb = 50) => {
   const n = Number(v);
@@ -56,9 +81,13 @@ const nowOf = (g: any) => Math.max(0, Math.floor(finite(g?.age))) * 12
 const yearOf = (g: any) => Math.max(0, Math.floor(finite(g?.age)));
 
 export function defaultStoryState(): StoryState {
-  return { version: 1, seq: 0, active: [], history: [],
+  return { version: 2, seq: 0, active: [], history: [],
     templateCooldownUntil: {}, participantCooldownUntil: {},
-    counters: { started: 0, completed: 0, cancelled: 0, decisions: 0 } };
+    counters: { started: 0, completed: 0, cancelled: 0, decisions: 0 },
+    layers: { micro: [], life: [], world: [] },
+    archive: [],
+    syncedEventIds: [],
+    lastLayerSyncTick: "" };
 }
 function sanitizeRecord(raw: any): StoryRecord | null {
   if (!raw || typeof raw !== "object" || typeof raw.id !== "string"
@@ -107,8 +136,13 @@ export function ensureStoryState(g: any): StoryState {
   if (!g || typeof g !== "object") return defaultStoryState();
   if (!g.hse || typeof g.hse !== "object") g.hse = {};
   const raw = (g.hse.story && typeof g.hse.story === "object") ? g.hse.story : {};
+  const rawLayers = (raw.layers && typeof raw.layers === "object") ? raw.layers : {};
+  const cleanLayer = (arr: any): StoryArchiveEntry[] =>
+    (Array.isArray(arr) ? arr : [])
+      .filter((e: any) => e && typeof e.id === "string" && typeof e.summary === "string")
+      .slice(-STORY_CAPS.layerItems);
   const s: StoryState = {
-    version: 1,
+    version: 2,
     seq: Math.max(0, Math.floor(finite(raw.seq))),
     active: (Array.isArray(raw.active) ? raw.active : [])
       .map(sanitizeRecord).filter(Boolean)
@@ -123,6 +157,18 @@ export function ensureStoryState(g: any): StoryState {
       && typeof raw.participantCooldownUntil === "object") ? raw.participantCooldownUntil : {},
     counters: { started: 0, completed: 0, cancelled: 0, decisions: 0,
       ...(raw.counters || {}) },
+    layers: {
+      micro: cleanLayer(rawLayers.micro),
+      life: cleanLayer(rawLayers.life),
+      world: cleanLayer(rawLayers.world),
+    },
+    archive: (Array.isArray(raw.archive) ? raw.archive : [])
+      .filter((e: any) => e && typeof e.id === "string" && typeof e.summary === "string")
+      .slice(-STORY_CAPS.archiveItems),
+    syncedEventIds: (Array.isArray(raw.syncedEventIds) ? raw.syncedEventIds : [])
+      .filter((id: any) => typeof id === "string")
+      .slice(-STORY_CAPS.syncedIds),
+    lastLayerSyncTick: typeof raw.lastLayerSyncTick === "string" ? raw.lastLayerSyncTick : "",
   };
   for (const k of ["started", "completed", "cancelled", "decisions"] as const)
     s.counters[k] = Math.max(0, Math.floor(finite(s.counters[k])));
@@ -1138,6 +1184,288 @@ export function storySummary(g: any): { active: number; history: number;
   for (const r of [...s.active, ...s.history])
     byCategory[r.category] = (byCategory[r.category] || 0) + 1;
   return { active: s.active.length, history: s.history.length, byCategory };
+}
+/* Read-only storyline context accessor — Story Engine reads generated
+   background, themes, active arcs and revealed secrets without mutating
+   authoritative character, NPC, financial or relationship state. */
+export function storylineContextFor(g: any): {
+  generated: boolean;
+  familyTheme: string;
+  socialTheme: string;
+  careerTheme: string;
+  conflictTheme: string;
+  economicMood: string;
+  socialClimate: string;
+  activeArcCount: number;
+  revealedSecretCount: number;
+} | null {
+  const sl = g?.storyline;
+  if (!sl || typeof sl !== "object") return null;
+  return {
+    generated: Boolean(sl.generated),
+    familyTheme: String(sl.familyTheme || "ordinary"),
+    socialTheme: String(sl.socialTheme || "ordinary-circle"),
+    careerTheme: String(sl.careerTheme || "unexpected-pivot"),
+    conflictTheme: String(sl.conflictTheme || "unexpected-event"),
+    economicMood: String(sl.worldContext?.economicMood || "stabil"),
+    socialClimate: String(sl.worldContext?.socialClimate || "harmoni"),
+    activeArcCount: Array.isArray(sl.arcs) ? sl.arcs.filter((a: any) => a?.status === "active").length : 0,
+    revealedSecretCount: Array.isArray(sl.secrets) ? sl.secrets.filter((x: any) => x?.revealed).length : 0,
+  };
+}
+
+/* ---------- 3 Connected Narrative Layers (micro / life / world) ----------
+   Strictly read-only with respect to authoritative character, NPC, cash,
+   and relationship state: Story Engine only interprets, validates, voices,
+   and archives narratives grounded in real simulation facts. */
+export function selectCharacterVoiceAndTone(g: any): {
+  voice: string;
+  tone: StoryEmotionTone;
+} {
+  const age = yearOf(g);
+  const happy = finite(g?.stats?.kebahagiaan, 60);
+  const health = finite(g?.stats?.kesihatan, 70);
+  const rep = finite(g?.stats?.reputasi, 55);
+  const climate = String(g?.storyline?.worldContext?.socialClimate || "harmoni");
+  const eco = String(g?.storyline?.worldContext?.economicMood || "stabil");
+
+  let voice = "reflektif";
+  if (age < 13) voice = "ingin-tahu";
+  else if (age <= 22) voice = "mencari-arah";
+  else if (age >= 60) voice = "matang";
+  else if (climate === "kompetitif" || eco === "berkembang") voice = "bersemangat";
+  else if (climate === "tegang") voice = "berhati-hati";
+
+  let tone: StoryEmotionTone = "tenang";
+  if (health < 40) tone = "sedih";
+  else if (climate === "tegang") tone = "tegang";
+  else if (happy < 40 || eco === "mencabar") tone = "tertekan";
+  else if (rep >= 72 && happy >= 68) tone = "bangga";
+  else if (happy >= 68) tone = "hangat";
+  else if (eco === "berkembang") tone = "harapan";
+
+  return { voice, tone };
+}
+
+export function validateNarrativeContinuity(
+  g: any,
+  candidate: {
+    summary: string;
+    actorIds?: string[];
+    layer: StoryNarrativeLayer;
+  },
+): { ok: boolean; reason: string } {
+  if (!g || typeof g !== "object") return { ok: false, reason: "no-game-state" };
+  const text = String(candidate.summary || "").trim();
+  if (!text) return { ok: false, reason: "empty-summary" };
+  if (Array.isArray(g.storyline?.secrets)) {
+    for (const sec of g.storyline.secrets) {
+      if (!sec?.revealed && sec?.summary && text.includes(sec.summary)) {
+        return { ok: false, reason: "unrevealed-secret-leak" };
+      }
+    }
+  }
+  const actorIds = Array.isArray(candidate.actorIds) ? candidate.actorIds : [];
+  for (const id of actorIds) {
+    if (id === "player") {
+      if (g.dead) return { ok: false, reason: "player-dead" };
+      continue;
+    }
+    if (id === "mother") {
+      if (!g.mother) return { ok: false, reason: "missing-mother" };
+      continue;
+    }
+    if (id === "father") {
+      if (!g.father) return { ok: false, reason: "missing-father" };
+      continue;
+    }
+    if (id === "friend") {
+      if (!g.friend) return { ok: false, reason: "missing-friend" };
+      continue;
+    }
+    const npc = npcById(g, id);
+    if (!npc) return { ok: false, reason: `unknown-npc:${id}` };
+  }
+  return { ok: true, reason: "" };
+}
+
+export function interpretSimulationEvent(
+  g: any,
+  input: {
+    id: string;
+    layer: StoryNarrativeLayer;
+    category: string;
+    sourceEngine: StorySourceEngine;
+    rawSummary: string;
+    actorIds?: string[];
+  },
+): {
+  ok: boolean;
+  entry: StoryArchiveEntry | null;
+  reason: string;
+} {
+  const actorIds = (input.actorIds || ["player"]).filter(Boolean).slice(0, STORY_CAPS.participants);
+  const check = validateNarrativeContinuity(g, {
+    summary: input.rawSummary,
+    actorIds,
+    layer: input.layer,
+  });
+  if (!check.ok) return { ok: false, entry: null, reason: check.reason };
+  const { voice, tone } = selectCharacterVoiceAndTone(g);
+  return {
+    ok: true,
+    entry: {
+      id: String(input.id).slice(0, 80),
+      age: yearOf(g),
+      month: nowOf(g) % 12,
+      layer: input.layer,
+      category: String(input.category || "umum").slice(0, 40),
+      sourceEngine: input.sourceEngine,
+      tone,
+      voice,
+      summary: String(input.rawSummary).trim().slice(0, 240),
+      actorIds,
+    },
+    reason: "",
+  };
+}
+
+export function archiveNarrativeEntry(
+  g: any,
+  input: {
+    id: string;
+    layer: StoryNarrativeLayer;
+    category: string;
+    sourceEngine: StorySourceEngine;
+    rawSummary: string;
+    actorIds?: string[];
+  },
+): StoryArchiveEntry | null {
+  const s = ensureStoryState(g);
+  if (!s.syncedEventIds) s.syncedEventIds = [];
+  if (s.syncedEventIds.includes(input.id)) return null;
+  const interpreted = interpretSimulationEvent(g, input);
+  if (!interpreted.ok || !interpreted.entry) return null;
+  const entry = interpreted.entry;
+
+  if (!s.layers) s.layers = { micro: [], life: [], world: [] };
+  const bucket = s.layers[entry.layer];
+  bucket.push(entry);
+  if (bucket.length > STORY_CAPS.layerItems) {
+    bucket.splice(0, bucket.length - STORY_CAPS.layerItems);
+  }
+  if (!s.archive) s.archive = [];
+  s.archive.push(entry);
+  if (s.archive.length > STORY_CAPS.archiveItems) {
+    s.archive.splice(0, s.archive.length - STORY_CAPS.archiveItems);
+  }
+  s.syncedEventIds.push(input.id);
+  if (s.syncedEventIds.length > STORY_CAPS.syncedIds) {
+    s.syncedEventIds.splice(0, s.syncedEventIds.length - STORY_CAPS.syncedIds);
+  }
+  return entry;
+}
+
+/* Read-only monthly sync: translates real storyline history, frozen Antagonist
+   Engine events, and world state mood into micro / life / world narrative layers.
+   Never mutates cash, stats, NPCs, or relationships. */
+export function syncStoryLayersForMonth(g: any): { added: number; skipped: boolean } {
+  if (!g || g.dead) return { added: 0, skipped: true };
+  const s = ensureStoryState(g);
+  const age = yearOf(g);
+  const month = nowOf(g) % 12;
+  const tickKey = `${age}:${month}`;
+  if (s.lastLayerSyncTick === tickKey) return { added: 0, skipped: true };
+
+  let added = 0;
+
+  /* 1. Initial life baseline snapshot when life layer is still empty */
+  if ((!s.layers?.life || s.layers.life.length === 0) && g.storyline?.generated && g.storyline?.openingHook) {
+    const res = archiveNarrativeEntry(g, {
+      id: `life-start:${g.lifeId || age}:${month}`,
+      layer: "life",
+      category: "permulaan",
+      sourceEngine: "storyline",
+      rawSummary: String(g.storyline.openingHook),
+      actorIds: ["player"],
+    });
+    if (res) added++;
+  }
+
+  /* 2. Storyline history entries -> micro or life layer */
+  const slHist = Array.isArray(g.storyline?.storylineHistory) ? g.storyline.storylineHistory : [];
+  for (const h of slHist.slice(-6)) {
+    if (!h || !h.id || !h.text) continue;
+    const isLifeMilestone =
+      h.kind === "arc-triggered" || h.kind === "arc-resolved" || h.kind === "secret-revealed" || h.kind === "decision";
+    const res = archiveNarrativeEntry(g, {
+      id: `sl:${h.id}`,
+      layer: isLifeMilestone ? "life" : "micro",
+      category: String(h.kind || "storyline"),
+      sourceEngine: "storyline",
+      rawSummary: String(h.text),
+      actorIds: ["player"],
+    });
+    if (res) added++;
+  }
+
+  /* 3. Frozen Antagonist Engine events (read-only) -> micro or life layer */
+  const antEvents = Array.isArray(g.antagonist?.events) ? g.antagonist.events : [];
+  for (const ev of antEvents.slice(-5)) {
+    if (!ev || !ev.id || !ev.summary) continue;
+    const actors = [ev.actorId, ev.targetId].filter((x: any) => typeof x === "string" && x.length > 0);
+    const res = archiveNarrativeEntry(g, {
+      id: `ant:${ev.id}`,
+      layer: Number(ev.severity) >= 55 ? "life" : "micro",
+      category: String(ev.type || "antagonist"),
+      sourceEngine: "antagonist",
+      rawSummary: String(ev.summary),
+      actorIds: actors.length ? actors : ["player"],
+    });
+    if (res) added++;
+  }
+
+  /* 4. World state / climate snapshot -> world layer (initial + quarterly cadence) */
+  if (g.worldState?.economy && ((!s.layers?.world || s.layers.world.length === 0) || month % 3 === 0)) {
+    const ecoMood = String(g.storyline?.worldContext?.economicMood || g.economy?.state || "stabil");
+    const crime = finite(g.worldState.economy.crime, 34);
+    const jobs = finite(g.worldState.economy.jobOpportunities, 52);
+    const areaNote = g.worldState.floodThisYear
+      ? `Hujan lebat menjejaskan kawasan ${g.state || "setempat"} dan menuntut penduduk berwaspada.`
+      : `Suasana ${g.state || "kawasan"} berada pada rentak ekonomi ${ecoMood} (peluang kerja ${jobs >= 55 ? "terbuka" : jobs <= 42 ? "ketat" : "sederhana"}, keselamatan ${crime >= 55 ? "terkawal rapi" : "tenang"}).`;
+    const res = archiveNarrativeEntry(g, {
+      id: `world:${age}:${month}`,
+      layer: "world",
+      category: "dunia",
+      sourceEngine: "world",
+      rawSummary: areaNote,
+      actorIds: ["player"],
+    });
+    if (res) added++;
+  }
+
+  s.lastLayerSyncTick = tickKey;
+  return { added, skipped: false };
+}
+
+export function getNarrativeLayers(g: any): {
+  micro: StoryArchiveEntry[];
+  life: StoryArchiveEntry[];
+  world: StoryArchiveEntry[];
+  archiveCount: number;
+  voice: string;
+  tone: StoryEmotionTone;
+} {
+  const s = ensureStoryState(g);
+  const { voice, tone } = selectCharacterVoiceAndTone(g);
+  return {
+    micro: [...(s.layers?.micro || [])],
+    life: [...(s.layers?.life || [])],
+    world: [...(s.layers?.world || [])],
+    archiveCount: s.archive?.length || 0,
+    voice,
+    tone,
+  };
 }
 
 /* ---------- Ujian story (pipeline modul sebenar, pelbagai seed) ---------- */

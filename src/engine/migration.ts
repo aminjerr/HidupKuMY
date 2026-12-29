@@ -15,6 +15,7 @@ import { lifeStageForAge, educationStageForAge } from "./lifeStage";
 import { repairEconomyFields } from "./economy";
 import { ensureHseState } from "./hse";
 import { ensureAntagonistState } from "./antagonist";
+import { ensureStorylineState } from "./storylineGenerator";
 
 export const ENGINE_VERSION = "3.5.1";
 
@@ -62,6 +63,9 @@ export function migrateEngineFields(g: any, version = ENGINE_VERSION): any {
   /* Antagonist Engine v1: save lama tanpa g.antagonist dapat default;
      profil, memori, hubungan & puak sedia ada kekal terpelihara */
   ensureAntagonistState(g);
+  /* Storyline Generator v1: save lama tanpa g.storyline TIDAK dijana semula;
+     hanya diberi penanda non-regenerating supaya latar & NPC kekal */
+  ensureStorylineState(g);
   /* finance: repair invalid balances, ledger defaults */
   normalizeFinance(g);
   if (g.lastFinanceSummary === undefined) g.lastFinanceSummary = null;

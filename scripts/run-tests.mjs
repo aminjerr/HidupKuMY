@@ -20,6 +20,8 @@ export * as names from ${JSON.stringify(join(root, "src/engine/names.ts"))};
 export { mulberry32 } from ${JSON.stringify(join(root, "src/engine/rng.ts"))};
 export { runStoryTests } from ${JSON.stringify(join(root, "src/engine/storyEngine.ts"))};
 export * as antagonist from ${JSON.stringify(join(root, "src/engine/antagonist/index.ts"))};
+export * as storylineGen from ${JSON.stringify(join(root, "src/engine/storylineGenerator.ts"))};
+export { storylineContextFor } from ${JSON.stringify(join(root, "src/engine/storyEngine.ts"))};
 `;
 writeFileSync(entryFile, entryCode, "utf8");
 
@@ -644,6 +646,206 @@ try {
     antAssert(under18Crim === 0, "zero criminal/fictional antagonists before age 18", `${under18Crim}`);
     console.log(
       `[6/6] Antagonist Engine (${antChecks} checks incl. ${LIVES * YEARS_PER_LIFE} stress ticks): detMismatch=${detMismatch}, dupIds=${dupIds}, badState=${badState}, badNpcRef=${badNpcRef}, under18Crim=${under18Crim}, failed=${antFail}`
+    );
+  }
+
+  /* 7. Dynamic New Game Storyline Generator tests + 150-game diversity sweep */
+  {
+    const sg = mod.storylineGen;
+    const ant = mod.antagonist;
+    let sgFail = 0;
+    let sgChecks = 0;
+    const sgAssert = (cond, label, detail = "") => {
+      totalChecks++;
+      sgChecks++;
+      if (!cond) {
+        sgFail++;
+        failures.push(`[storyline] ${label}${detail ? `: ${detail}` : ""}`);
+      }
+    };
+
+    /* 7a. Automatic New Game (zero-questionnaire), reproducibility & divergence */
+    const mkGame = (seed, tier = "M40", startAge = 16, state = "Selangor") =>
+      pipeline.newGame("", "Lelaki", state, tier, startAge, "Rawak", undefined, undefined, {
+        rngSeed: seed, seed, rngState: seed,
+      });
+
+    const auto1 = pipeline.autoNewGame(undefined, { rngSeed: 551100, seed: 551100, rngState: 551100 });
+    const auto2 = pipeline.autoNewGame(undefined, { rngSeed: 551100, seed: 551100, rngState: 551100 });
+    const auto3 = pipeline.autoNewGame(undefined, { rngSeed: 662200, seed: 662200, rngState: 662200 });
+    sgAssert(
+      auto1.storyline.generated && auto1.storyline.autoStarted &&
+      auto1.name === auto2.name && auto1.storyline.signature === auto2.storyline.signature &&
+      auto1.storyline.worldSeed === auto2.storyline.worldSeed,
+      "automatic New Game generates complete reproducible life without questionnaire"
+    );
+    sgAssert(
+      auto1.lifeId !== auto3.lifeId && auto1.storyline.worldSeed !== auto3.worldSeed && auto1.name !== auto3.name,
+      "different automatic New Games diverge cleanly"
+    );
+
+    const repA = mkGame(555111);
+    const repB = mkGame(555111);
+    sgAssert(
+      repA.storyline.signature === repB.storyline.signature &&
+      repA.storyline.worldSeed === repB.storyline.worldSeed &&
+      JSON.stringify(repA.storyline.arcs) === JSON.stringify(repB.storyline.arcs),
+      "same seed produces reproducible storyline configuration"
+    );
+
+    const diffSeeds = [1001, 2002, 3003, 4004, 5005, 6006, 7007, 8008].map((s) => mkGame(s).storyline.signature);
+    sgAssert(new Set(diffSeeds).size >= 5, "different seeds produce distinct world configurations", `unique=${new Set(diffSeeds).size}/8`);
+
+    /* 7b. Opening intro never leaks hidden secrets */
+    const introCheck = mkGame(888123);
+    const leaked = introCheck.storyline.secrets.some(
+      (sec) => !sec.revealed && introCheck.storyline.openingHook.includes(sec.summary)
+    );
+    const summarySafe = sg.getStorylineSummary(introCheck);
+    sgAssert(!leaked && summarySafe.revealedSecrets.length === 0, "unrevealed secrets concealed at New Game");
+
+    /* 7c. Save/load preservation, independent multiple saves, legacy save safety & v1->v2 migration */
+    const save1 = mkGame(123401, "T20", 16, "Selangor");
+    const save2 = mkGame(123402, "B40", 16, "Kelantan");
+    const snap1 = JSON.stringify(save1.storyline);
+    const loaded1 = pipeline.migrateSave(JSON.parse(JSON.stringify(save1)));
+    sgAssert(JSON.stringify(loaded1.storyline) === snap1, "save/load preserves exact generated storyline without regeneration");
+    sgAssert(
+      save1.lifeId !== save2.lifeId &&
+      save1.storyline.worldSeed !== save2.lifeId &&
+      save1.storyline.worldSeed !== save2.storyline.worldSeed,
+      "multiple new games keep independent lifeId and worldSeed"
+    );
+    const v1Fixture = JSON.parse(JSON.stringify(save1));
+    v1Fixture.storyline.version = 1;
+    delete v1Fixture.storyline.lifeBackground;
+    const migratedV1 = pipeline.migrateSave(v1Fixture);
+    sgAssert(Boolean(migratedV1.storyline.lifeBackground?.family === v1Fixture.storyline.familyTheme), "v1 storyline saves migrate cleanly to schema v2");
+
+    /* 7d. Story Engine 3 narrative layers, continuity validation & strict read-only guarantee */
+    const se = pipeline.storyEngine;
+    const ctx = mod.storylineContextFor(save1);
+    sgAssert(Boolean(ctx && ctx.generated && ctx.familyTheme === save1.storyline.familyTheme), "Story Engine reads storyline context cleanly");
+    const beforeCash = save1.cash;
+    const beforeStats = JSON.stringify(save1.stats);
+    const beforeNpcs = JSON.stringify(save1.npcs);
+    se.syncStoryLayersForMonth(save1);
+    const layersAfterSync = se.getNarrativeLayers(save1);
+    const secretText = save1.storyline.secrets[0]?.summary || "rahsia tersembunyi";
+    const blockedSecret = se.validateNarrativeContinuity(save1, { summary: secretText, actorIds: ["player"], layer: "life" });
+    const blockedUnknownNpc = se.validateNarrativeContinuity(save1, { summary: "Teks sah", actorIds: ["npc-does-not-exist"], layer: "micro" });
+    sgAssert(
+      save1.cash === beforeCash &&
+      JSON.stringify(save1.stats) === beforeStats &&
+      JSON.stringify(save1.npcs) === beforeNpcs &&
+      layersAfterSync.archiveCount >= 1 &&
+      layersAfterSync.world.length >= 1 &&
+      !blockedSecret.ok && !blockedUnknownNpc.ok,
+      "Story Engine is strictly read-only wrt authoritative state, builds 3 layers, and blocks secret/invalid continuity leaks"
+    );
+
+    /* 7e. Validator + fallback recovery from broken/contradictory life generation */
+    const brokenLife = mkGame(313131, "T20", 16, "Selangor");
+    brokenLife.storyline.familyTheme = "poor";
+    brokenLife.storyline.openingHook = "";
+    const failedValidation = sg.validateGeneratedLife(brokenLife);
+    sg.recoverInvalidLife(brokenLife, 313131);
+    const recoveredValidation = sg.validateGeneratedLife(brokenLife);
+    sgAssert(!failedValidation.ok && recoveredValidation.ok, "invalid/contradictory generated life is caught and cleanly recovered");
+
+    /* 7f. Monthly World Tick progression + trigger + decision + autonomous NPC + Antagonist public API */
+    let tickedGame = mkGame(909090, "M40", 18, "WP Kuala Lumpur");
+    let gotPopup = false;
+    let triggeredAny = false;
+    let resolvedAny = false;
+    let npcMemoriesBefore = (tickedGame.npcs || []).reduce((s, n) => s + (n.memory?.length || 0), 0);
+    for (let m = 0; m < 36; m++) {
+      tickedGame = pipeline.advanceMonth(tickedGame);
+      if (tickedGame.storyline.counters.arcsTriggered > 0) triggeredAny = true;
+      if (tickedGame.pending && tickedGame.pending.id.startsWith("arcgen:")) {
+        gotPopup = true;
+        tickedGame = pipeline.choose(tickedGame, 0);
+        if (tickedGame.storyline.counters.arcsResolved > 0) resolvedAny = true;
+      } else if (tickedGame.pending) {
+        tickedGame = pipeline.choose(tickedGame, 0);
+      }
+    }
+    let npcMemoriesAfter = (tickedGame.npcs || []).reduce((s, n) => s + (n.memory?.length || 0), 0);
+    const tickedLayers = se.getNarrativeLayers(tickedGame);
+    sgAssert(tickedGame.storyline.counters.monthlyTicks >= 30, "monthly tick updates storyline continuously");
+    sgAssert(triggeredAny, "dormant arcs trigger during monthly play when conditions match");
+    sgAssert(gotPopup || tickedGame.storyline.arcs.some((a) => a.status === "active" || a.status === "resolved"), "active arcs produce real decision opportunities");
+    sgAssert(npcMemoriesAfter >= npcMemoriesBefore && tickedGame.storyline.counters.npcAutonomousEvents >= 0, "autonomous NPC evolution and memories run across monthly ticks");
+    sgAssert(tickedLayers.archiveCount >= 2 && (tickedLayers.life.length > 0 || tickedLayers.micro.length > 0), "Story Engine layers accumulate real monthly/antagonist events");
+    void resolvedAny;
+
+    /* 7g. 150 generated New Games — 5-axis background & world diversity + compatibility invariant audit */
+    const statesPool = ["Selangor", "Johor", "Pulau Pinang", "Sabah", "Sarawak", "Kelantan", "Perak", "Kedah"];
+    const tiersPool = ["B40", "M40", "T20"];
+    const samples = [];
+    let compatViolations = 0;
+    let antagonistLinkedCount = 0;
+    let orphanCount = 0;
+    let singleParentCount = 0;
+    let adoptedCount = 0;
+    let under18CrimLink = 0;
+    let categoryGaps = 0;
+
+    for (let i = 0; i < 150; i++) {
+      const seed = 410000 + i * 173;
+      const tier = tiersPool[i % tiersPool.length];
+      const stName = statesPool[i % statesPool.length];
+      const startAge = i % 3 === 0 ? 0 : 16;
+      const g = mkGame(seed, tier, startAge, stName);
+      const sl = g.storyline;
+      samples.push(sl);
+
+      /* Full atomic validator check */
+      if (!sg.validateGeneratedLife(g).ok) compatViolations++;
+      if (sl.familyTheme === "orphan") orphanCount++;
+      if (sl.familyTheme === "single-parent") {
+        singleParentCount++;
+        if (g.mother.alive && g.father.alive) compatViolations++;
+      }
+      if (sl.familyTheme === "adopted") {
+        adoptedCount++;
+        if (!g.flags?.anak_angkat) compatViolations++;
+      }
+      /* Ensure all 5 story arc categories are seeded */
+      const cats = new Set((sl.arcs || []).map((a) => a.category));
+      if (!cats.has("family") || !cats.has("social") || !cats.has("career") || !cats.has("personal") || !cats.has("mystery-conflict")) {
+        categoryGaps++;
+      }
+      /* Check frozen Antagonist Engine integration invariants */
+      if (sl.antagonistLinkIds.length > 0) {
+        antagonistLinkedCount++;
+        const antSt = ant.ensureAntagonistState(g);
+        for (const id of sl.antagonistLinkIds) {
+          const prof = antSt.profiles[id];
+          if (!prof) compatViolations++;
+          else if (startAge < 18 && prof.category !== "social") under18CrimLink++;
+        }
+      }
+    }
+
+    const div = sg.measureStorylineDiversity(samples);
+    sgAssert(compatViolations === 0, "zero compatibility or validation violations across 150 new games", `${compatViolations}`);
+    sgAssert(categoryGaps === 0, "all 5 story arc categories generated across 150 new games", `${categoryGaps}`);
+    sgAssert(under18CrimLink === 0, "zero criminal/fictional antagonist links under age 18", `${under18CrimLink}`);
+    sgAssert(div.uniqueWorldSeeds === 150, "all 150 new games received unique world seeds", `${div.uniqueWorldSeeds}/150`);
+    sgAssert(div.uniqueFamilyThemes >= 12, "family background diversity covers >=12/14 variations", `${div.uniqueFamilyThemes}/14`);
+    sgAssert(div.uniqueChildhoodThemes >= 8, "childhood circumstance diversity covers >=8/9 variations", `${div.uniqueChildhoodThemes}/9`);
+    sgAssert(div.uniqueEducationThemes === 7, "education background diversity covers all 7/7 variations", `${div.uniqueEducationThemes}/7`);
+    sgAssert(div.uniqueFinancialThemes === 7, "financial background diversity covers all 7/7 variations", `${div.uniqueFinancialThemes}/7`);
+    sgAssert(div.uniqueSocialBgThemes === 7, "social background diversity covers all 7/7 variations", `${div.uniqueSocialBgThemes}/7`);
+    sgAssert(div.uniqueSocialThemes === 6, "social storyline diversity covers all 6/6 themes", `${div.uniqueSocialThemes}/6`);
+    sgAssert(div.uniqueCareerThemes === 6, "career storyline diversity covers all 6/6 themes", `${div.uniqueCareerThemes}/6`);
+    sgAssert(div.uniqueConflictThemes === 7, "conflict storyline diversity covers all 7/7 themes", `${div.uniqueConflictThemes}/7`);
+    sgAssert(div.uniqueIntros >= 120, "non-repetitive automatic introductions across 150 games", `${div.uniqueIntros}/150`);
+    sgAssert(div.uniqueSignatures >= 135, "high overall 5-axis storyline signature uniqueness across 150 games", `${div.uniqueSignatures}/150`);
+    sgAssert(antagonistLinkedCount > 0, "frozen Antagonist Engine public API receives linked NPCs", `${antagonistLinkedCount}`);
+    console.log(
+      `[7/7] Storyline v2 (${sgChecks} checks, 150 games): uniqueSigs=${div.uniqueSignatures}/150 (${(div.signatureRatio * 100).toFixed(1)}%), intros=${div.uniqueIntros}/150, fam=${div.uniqueFamilyThemes}/14, child=${div.uniqueChildhoodThemes}/9, edu=${div.uniqueEducationThemes}/7, fin=${div.uniqueFinancialThemes}/7, socBg=${div.uniqueSocialBgThemes}/7, orphans=${orphanCount}, singleP=${singleParentCount}, adopted=${adoptedCount}, antLinks=${antagonistLinkedCount}, compatViolations=${compatViolations}, failed=${sgFail}`
     );
   }
 

@@ -49,7 +49,25 @@ import {
   type PlayerAntagonistAction,
 } from "./engine/antagonist";
 import AntagonistPanel from "./components/AntagonistPanel";
-import { dueStoryPopup, recordStoryChoice } from "./engine/storyEngine";
+import {
+  dueStoryPopup,
+  recordStoryChoice,
+  syncStoryLayersForMonth,
+  getNarrativeLayers,
+  interpretSimulationEvent,
+  validateNarrativeContinuity,
+} from "./engine/storyEngine";
+import {
+  generateNewGameStoryline,
+  ensureStorylineState,
+  tickStorylineMonth,
+  dueStorylinePopup,
+  recordStorylineChoice,
+  getStorylineSummary,
+  validateGeneratedLife,
+  recoverInvalidLife,
+  type StorylineState,
+} from "./engine/storylineGenerator";
 /* 3.4.17 Batch F: engine/economy.ts pemilik priceIndex/inflasi */
 import { defaultEconomyState, repairEconomyFields, priceIndexOf,
   scaleMoney, tickEconomyYear, salaryInflationAdjustment,
@@ -751,6 +769,7 @@ type Game = {
      ensureHseState semasa migration/tick, tiada field lama dibuang */
   hse?:HseState;
   antagonist?:AntagonistState;
+  storyline?:StorylineState;
 };
 
 const clamp = (n:number) => Math.max(0, Math.min(100, Math.round(n)));
@@ -10063,6 +10082,23 @@ function newGame(manualName:string, gender:string, state:string, family:Game["fa
   const holder = rngHolder || makeCreationRng();
   return withSeededRandom(holder, ()=>newGameCore(manualName,gender,state,family,startAge,asal,bundle,district,holder));
 }
+/* Automatic zero-questionnaire New Game entry point: derives all
+   identity, background, world, NPC, and storyline parameters from a
+   single fresh seed without requiring player selection. */
+function autoNewGame(startAge?:0|16, rngHolder?:RngHolder):Game {
+  const holder = rngHolder || makeCreationRng();
+  return withSeededRandom(holder, ()=>{
+    const asal = pick(ASAL_OPTIONS);
+    const gender = rand(holder) < 0.5 ? "Lelaki" : "Perempuan";
+    const id = generateFamily(asal, gender, "");
+    const state = pickBirthState(id);
+    const districtList = DISTRICTS[state] || [state];
+    const district = pick(districtList);
+    const tier = pick(["B40", "M40", "T20"] as Game["family"][]);
+    const ageVal = typeof startAge === "number" ? startAge : (rand(holder) < 0.45 ? 0 : 16);
+    return newGameCore("", gender, state, tier, ageVal, asal, id, district, holder);
+  });
+}
 function newGameCore(manualName:string, gender:string, state:string, family:Game["family"], startAge:number, asal:AsalNama, bundle:Identity|undefined, district:string|undefined, rngHolder:RngHolder):Game {
   const seed = rngHolder.rngSeed;
   const districtFinal = district && (DISTRICTS[state]||[]).includes(district)
@@ -10182,15 +10218,36 @@ function newGameCore(manualName:string, gender:string, state:string, family:Game
   activeRngHolder = rngHolder;
   ensureNpcPopulation(g, ()=>rand(rngHolder), Infinity);
   ensureWorldState(g); /* Draft 3.0: dunia hidup sejak lahir/mula */
+  /* Storyline Generator v2: jana latar 5-paksi, dunia, NPC & potensi storyline
+     unik bagi setiap New Game + pengesahan atomik & pemulihan selamat. */
+  let genStory = generateNewGameStoryline(g, seed ?? 20261228);
+  const lifeCheck = validateGeneratedLife(g);
+  if (!lifeCheck.ok) {
+    genStory = recoverInvalidLife(g, seed ?? 20261228);
+  }
+  syncStoryLayersForMonth(g);
+  const familyIntroLine = genStory.familyTheme === "orphan"
+    ? "Membesar tanpa ibu bapa di sisi mengajar aku berdikari sejak awal."
+    : genStory.familyTheme === "single-parent"
+      ? (mother.alive ? `Mak aku (${mother.name}) umur ${mother.age} memikul tanggungjawab keluarga seorang diri.` : `Ayah aku (${father.name}) umur ${father.age} memikul tanggungjawab keluarga seorang diri.`)
+      : genStory.familyTheme === "adopted"
+        ? `Mak angkat (${mother.name}) umur ${mother.age}, Ayah angkat (${father.name}) umur ${father.age}.`
+        : `Mak (${mother.name}) umur ${mother.age}, Ayah (${father.name}) umur ${father.age}.`;
+  const age0BirthText = genStory.familyTheme === "orphan"
+    ? `Aku lahir sebagai ${gender==="Perempuan"?"perempuan":"lelaki"} ${districtPhrase(state,districtFinal)}, Malaysia. Tarikh lahir aku ${birthDate}. Nama aku ${name}.`
+    : genStory.familyTheme === "single-parent"
+      ? `Aku lahir sebagai ${gender==="Perempuan"?"perempuan":"lelaki"} ${districtPhrase(state,districtFinal)}, Malaysia. Tarikh lahir aku ${birthDate}. Nama aku ${name}. ${mother.alive?`Mak aku ${mother.name}, umur ${mother.ageAtBirth} tahun.`:`Ayah aku ${father.name}, umur ${father.ageAtBirth} tahun.`}`
+      : birthText;
+  const introText = genStory.openingHook ? `${age0BirthText} ${genStory.openingHook}` : age0BirthText;
   if (startAge===0) {
-    addLog(g,"Kelahiran",birthText,"sistem");
+    addLog(g,"Kelahiran",introText,"sistem");
   } else {
     const friendBeatText=introduceFriendByBeat(g,7);
     g.timeline = [
-      {age:16,title:"Umur 16 · Tingkatan 4",text:`Sekarang aku Tingkatan 4 di ${state}. SPM tahun depan — aktiviti Belajar tahun ni dan tahun depan memang bantu keputusan. Duit poket ${rm(startCash)}. Mak (${mother.name}) umur ${mother.age}, Ayah (${father.name}) umur ${father.age}. Kawan rapat aku ${friend.name}. Tekan butang UMUR untuk mara sebulan ke arah tahun SPM.`,kind:"sistem"},
+      {age:16,title:"Umur 16 · Tingkatan 4",text:`Sekarang aku Tingkatan 4 di ${state}. ${genStory.openingHook} SPM tahun depan — aktiviti Belajar tahun ni dan tahun depan memang bantu keputusan. Duit poket ${rm(g.cash)}. ${familyIntroLine} Kawan rapat aku ${friend.name}. Tekan butang UMUR untuk mara sebulan ke arah tahun SPM.`,kind:"sistem"},
       {age:13,title:"Masuk Sekolah Menengah",text:`Tingkatan 1. Uniform baharu, sekolah lebih besar. ${friendName.short} masuk sekolah yang sama — lega.`,kind:"tahun"},
       {age:7,title:"Kawan Baharu",text:`Di sekolah rendah, kau berkenalan dengan ${friend.name}. ${friendBeatText.replace(/^Tahun ni kau mula rapat dengan [^—]+— /,"Dari situ korang makin rapat — ")}`,kind:"arc"},
-      {age:0,title:"Kelahiran",text:birthText,kind:"sistem"},
+      {age:0,title:"Kelahiran",text:age0BirthText,kind:"sistem"},
     ];
     g.seen = ["kawan-pertama"];
   }
@@ -10830,6 +10887,15 @@ function monthlyPopup /* audit story */ /*probe*/(g:Game, annual:boolean):void {
     g.recentEventCategories=[...(g.recentEventCategories||[]),storyEv.category].slice(-8);
     return;
   }
+  /* Dynamic Storyline Generator: arka yang aktif & due muncul melalui
+     kad popup bulanan yang sama tanpa membocorkan rahsia tersembunyi. */
+  const arcGenEv = dueStorylinePopup(g);
+  if (arcGenEv){
+    g.pending = normalizePending(g, arcGenEv as PendingEvent);
+    notePopupShown(g, arcGenEv.id);
+    g.recentEventCategories=[...(g.recentEventCategories||[]),arcGenEv.category].slice(-8);
+    return;
+  }
   if (annual){
     /* 3.4.2: popup/arc pek selepas barisan wajib, sebelum fallback
        ibu bapa sakit/rawak. Arc pek aktif disambung dahulu; jika
@@ -11258,6 +11324,9 @@ function advanceMonth /* audit story */ /*probe*/(prev:Game):Game {
   clampStatsToCeiling(g);
   if (nextRandom(g)<0.25 && g.friendMet && g.friend.alive)
     g.friend.closeness = clamp(g.friend.closeness + (nextRandom(g)<0.5?-1:1));
+  /* Storyline Generator v2: nilai arka, pencetus & matlamat NPC setiap bulan */
+  tickStorylineMonth(g);
+  syncStoryLayersForMonth(g);
   monthlyPopup(g,false);
   return g;
 }
@@ -11294,6 +11363,9 @@ function ageUpCore(prev:Game):Game {
      Catch-up selepas app ditutup capped: tick ikut tambah umur sahaja,
      bukan simulasi ribuan tahun semasa loading. */
   const worldNote = tickWorldYear(g);
+  /* Bulan hari jadi ialah bulan ke-12 — teruskan tick storyline bulanan */
+  tickStorylineMonth(g);
+  syncStoryLayersForMonth(g);
   const story:string[] = [];
   /* 3.4.24: bulan hari jadi ialah bulan kewangan ke-12 — kiraan
      bulanan yang sama seperti 11 bulan lain (tickMonthlyFinance),
@@ -11796,6 +11868,8 @@ function chooseCore(prev:Game, idx:number):Game {
      hubungan/peluang dikenakan terhad, peringkat seterusnya
      dijadualkan atau story ditamatkan/dibatalkan ikut keputusan. */
   if (ev.id.startsWith("story:")) recordStoryChoice(g, ev.id, choice);
+  if (ev.id.startsWith("arcgen:")) recordStorylineChoice(g, ev.id, choice);
+  syncStoryLayersForMonth(g);
   if (ev.id.startsWith("pack-arc:")){
     advancePackArcAfterChoice(g,
       String(choice.eff.flags?.pack_arc_id||""),
@@ -17185,6 +17259,7 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
      terus ke Cipta Watak macam sebelum ini. */
   const [screen, setScreen] = useState<"welcome"|"create"|"game">(skipSave?"create":"welcome");
   const [confirmStartAge, setConfirmStartAge] = useState<number|null>(null);
+  const [confirmAutoNewLife, setConfirmAutoNewLife] = useState(false);
   const [loading, setLoading] = useState(true);
   const [bootStep, setBootStep] = useState("Buka permainan");
   const [saveSlow, setSaveSlow] = useState(false);
@@ -17540,6 +17615,18 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
         month:gameToSave.month ?? gameToSave.birthMonth ?? 0,
         name:gameToSave.name, length, checksum,
         updatedAt:new Date().toISOString()}});
+    /* Simpan metadata arkib berasingan mengikut lifeId supaya New Game
+       baharu tidak menimpa rekod latar hidup lain */
+    try {
+      const archId = `life-archive-${String(gameToSave.lifeId||"default").replace(/[^a-zA-Z0-9_-]/g,"")}`;
+      await api("records.put", {collection:"life_saves", id:archId,
+        value:{kind:"life_archive_meta", lifeId:gameToSave.lifeId, version:APP_VERSION,
+          name:gameToSave.name, age:gameToSave.age,
+          worldSeed:gameToSave.storyline?.worldSeed ?? gameToSave.rngSeed,
+          signature:gameToSave.storyline?.signature ?? "",
+          backgroundSummary:gameToSave.storyline?.backgroundSummary ?? "",
+          updatedAt:new Date().toISOString()}});
+    } catch { /* arkib berasingan tidak menyekat simpanan utama */ }
     activeSaveSlotRef.current = slot;
     maxSaveSeqRef.current = Math.max(maxSaveSeqRef.current, seq);
     saveIdRef.current = "current-life-manifest";
@@ -18048,6 +18135,30 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
     setScreen("game");
     setGame(newGame(nameAuto ? "" : check.normalized, gender, stateSel, family, age, asalSel, identity, districtSel, creationRngRef.current||creationRng));
   };
+  /* Hidup baharu automatik penuh — tiada soal selidik; setiap panggilan
+     mendapat seed baharu, latar serasi, dunia & kisah tersendiri. */
+  const startAutoLife = () => {
+    const freshHolder = makeCreationRng();
+    creationRngRef.current = freshHolder;
+    const autoG = autoNewGame(undefined, freshHolder);
+    bootSeqRef.current++;
+    loadedRef.current = true;
+    setLoading(false);
+    setConfirmStartAge(null);
+    setConfirmAutoNewLife(false);
+    setConfirmReset(false);
+    setOldSave(false); setCorruptSave(false);
+    setPanel(null); setMenuOpen(false);
+    setDeathCardOpen(null); setSummaryChosen(false);
+    setUndoStack([]);
+    setTutorialStep(autoG.age===0 ? 0 : null);
+    setScreen("game");
+    setGame(autoG);
+  };
+  const requestAutoNewLife = () => {
+    if (game) setConfirmAutoNewLife(true);
+    else startAutoLife();
+  };
   /* Dari Cipta Watak: kalau ada hidup tersimpan di belakang, minta
      pengesahan dahulu sebelum hidup lama diganti. */
   const requestStart = (age:number) => {
@@ -18131,6 +18242,7 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
       else if (businessCloseConfirm) setBusinessCloseConfirm(false);
       else if (assetConfirm) setAssetConfirm(null);
       else if (confirmReset) setConfirmReset(false);
+      else if (confirmAutoNewLife) setConfirmAutoNewLife(false);
       else if (confirmStartAge!==null) setConfirmStartAge(null);
       else if (menuOpen) setMenuOpen(false);
       else if (showMemory) setShowMemory(false);
@@ -18144,7 +18256,7 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
       document.removeEventListener("pointerdown", remember, true);
       document.removeEventListener("keydown", onKey);
     };
-  },[assetConfirm, businessStartChoice, businessCloseConfirm, confirmReset, confirmStartAge, menuOpen, showMemory, panel]);
+  },[assetConfirm, businessStartChoice, businessCloseConfirm, confirmReset, confirmAutoNewLife, confirmStartAge, menuOpen, showMemory, panel]);
 
   /* 3.4.11: satu snapshot sebelum setiap langkah cerita. Snapshot
      deep clone (clone = JSON) jadi tidak berubah bila permainan
@@ -18562,9 +18674,14 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
             className="clay-btn clay-sage mt-3 w-full rounded-[26px] py-4 text-base font-extrabold">
             ▶ Sambung Hidup
           </button>
-          <button onClick={()=>{ setConfirmStartAge(null); setScreen("create"); }}
+          <button onClick={requestAutoNewLife}
             className="clay-btn clay-white mt-2.5 w-full rounded-[26px] py-4 text-base font-extrabold">
-            Mula Hidup Baharu
+            ✨ Mula Hidup Baharu
+          </button>
+          <button onClick={()=>{ setConfirmStartAge(null); setScreen("create"); }}
+            className="mt-2 w-full py-2 text-center text-xs font-bold underline underline-offset-4"
+            style={{color:"var(--muted)"}}>
+            Atau Ubah Nama / Umur Mula
           </button>
         </>) : !loading && (<>
           {(oldSave || corruptSave || saveSlow) && (
@@ -18583,18 +18700,52 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
               )}
             </div>
           )}
-          <button data-sound="rhodes" onClick={()=>{ setConfirmStartAge(null); setScreen("create"); }}
+          <button data-sound="rhodes" onClick={requestAutoNewLife}
             className="clay-btn clay-sage w-full rounded-[26px] py-4 text-base font-extrabold">
             ▶ Mula Hidup Baharu
+          </button>
+          <button onClick={()=>{ setConfirmStartAge(null); setScreen("create"); }}
+            className="mt-2.5 w-full py-2 text-center text-xs font-bold underline underline-offset-4"
+            style={{color:"var(--muted)"}}>
+            Atau Pilih Nama / Umur Mula
           </button>
         </>)}
 
         {loading && !game && (
-          <button onClick={()=>{ setConfirmStartAge(null); setScreen("create"); }}
+          <button onClick={requestAutoNewLife}
             className="mt-2.5 w-full rounded-2xl py-4 text-base font-extrabold active:scale-[0.98]"
             style={{background:"#fff",border:"1.5px solid var(--line)",color:"var(--navy)"}}>
             Mula Hidup Baharu
           </button>
+        )}
+
+        {confirmAutoNewLife && game && (
+          <div className="fadein fixed inset-0 z-[80] overflow-y-auto px-4 pb-8 pt-[max(1rem,var(--safe-area-inset-top))]"
+            style={{background:"rgba(10,22,40,0.72)",backdropFilter:"blur(3px)"}}>
+            <div className="flex min-h-full items-center justify-center">
+              <div role="dialog" aria-modal="true" aria-labelledby="tajuk-ganti-auto"
+                className="pop w-full max-w-[420px] rounded-3xl bg-white p-5 shadow-2xl">
+                <h2 id="tajuk-ganti-auto" className="text-lg font-extrabold">Ganti hidup tersimpan?</h2>
+                <p className="mt-2 text-sm leading-relaxed">
+                  Hidup semasa <b className="[overflow-wrap:anywhere]">{game.name}</b> (umur {game.age} tahun)
+                  akan diganti dengan hidup baharu yang dijana secara automatik.
+                  Kalau kau batal, hidup semasa kekal tersimpan.
+                </p>
+                <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+                  <button autoFocus onClick={()=>setConfirmAutoNewLife(false)}
+                    className="min-h-[44px] flex-1 rounded-2xl px-4 py-3.5 text-[15px] font-extrabold active:scale-[0.98]"
+                    style={{background:"#fff",border:"1.5px solid var(--line)",color:"var(--navy)"}}>
+                    Batal, Kekalkan Simpanan
+                  </button>
+                  <button onClick={startAutoLife}
+                    className="min-h-[44px] flex-1 rounded-2xl px-4 py-3.5 text-[15px] font-extrabold text-white shadow-md active:scale-[0.98]"
+                    style={{background:"var(--danger)"}}>
+                    Ya, Mula Hidup Baharu
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
         )}
 
         <div className="clay-card mt-5 p-5">
@@ -18607,7 +18758,7 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
           </div>
           <ol className="mt-3 space-y-3">
             {[
-              "Cipta watak ikut gaya kau.",
+              "Setiap hidup baharu dijana unik secara automatik.",
               "Buat pilihan bila cerita bergerak.",
               "Tekan butang UMUR untuk mara masa, sampai akhir hayat.",
             ].map((step,i)=>(
@@ -19209,6 +19360,26 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
             }}
           />
         ) : (<>
+        {(()=>{ const sl=getStorylineSummary(game); if (!sl || !sl.generated) return null;
+          return (
+          <div className="mt-3 rounded-2xl p-3 text-xs" style={{background:"var(--surface2)",border:"1.5px solid var(--line)"}}>
+            <p className="font-extrabold" style={{color:"var(--navy)"}}>Latar & Kisah Hidup</p>
+            <p className="mt-0.5 leading-snug" style={{color:"var(--muted)"}}>
+              {sl.familyLabel} · {sl.childhoodLabel} · {sl.educationLabel} · {sl.financialLabel} · {sl.socialBgLabel}
+            </p>
+            <p className="mt-0.5 text-[11px]" style={{color:"var(--muted)"}}>
+              Lokasi asal: {sl.startingLocationNote}
+            </p>
+            <p className="mt-1 text-[11px]" style={{color:"var(--navy)"}}>
+              Suasana: {sl.worldClimate} · Arka aktif: {sl.activeArcs.length}
+              {sl.revealedSecrets.length>0 ? ` · Rahsia terbongkar: ${sl.revealedSecrets.length}` : ""}
+            </p>
+            {sl.revealedSecrets.length>0 && (
+              <p className="mt-1 text-[11px] leading-snug" style={{color:"var(--muted)"}}>
+                {sl.revealedSecrets[sl.revealedSecrets.length-1].summary}
+              </p>
+            )}
+          </div>); })()}
         {(()=>{ const cur=currentPartner(game); if (!cur) return null;
           const p=cur.npc; const conflict=partnerConflictOf(game);
           const lastLog=typeof game.flags.pasangan_log_terakhir==="string"
@@ -20828,6 +20999,7 @@ export default function App() {
 export function createEnginePipeline() {
   return {
     newGame,
+    autoNewGame,
     ageUp,
     advanceMonth,
     choose,
@@ -20863,6 +21035,22 @@ export function createEnginePipeline() {
       ensureAntagonistState,
       tickAntagonistYear,
       applyPlayerAction: applyAntagonistAction,
+    },
+    storylineEngine: {
+      generateNewGameStoryline,
+      ensureStorylineState,
+      tickStorylineMonth,
+      dueStorylinePopup,
+      recordStorylineChoice,
+      getStorylineSummary,
+      validateGeneratedLife,
+      recoverInvalidLife,
+    },
+    storyEngine: {
+      syncStoryLayersForMonth,
+      getNarrativeLayers,
+      interpretSimulationEvent,
+      validateNarrativeContinuity,
     },
   };
 }
