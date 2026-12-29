@@ -77,7 +77,7 @@ function StageBadge({ stage }: { stage: ConflictStage }) {
   );
 }
 
-export default function AntagonistPanel({ game, onAction, onDismissPopup }: Props) {
+const AntagonistPanel = React.memo(function AntagonistPanel({ game, onAction, onDismissPopup }: Props) {
   const [tab, setTab] = useState<SubTab>("direktori");
   const [catFilter, setCatFilter] = useState<"all" | AntagonistCategory>("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -555,4 +555,6 @@ export default function AntagonistPanel({ game, onAction, onDismissPopup }: Prop
       )}
     </div>
   );
-}
+});
+
+export default AntagonistPanel;

@@ -42,12 +42,75 @@ function writeJson(key: string, value: unknown) {
   localStorage.setItem(key, JSON.stringify(value));
 }
 
+/* In-memory cache + coalesced flush so multi-chunk saves perform one
+   JSON.stringify/localStorage.setItem instead of one per chunk. */
+let cachedStore: Store | null = null;
+let storeDirty = false;
+let flushScheduled = false;
+let lifecycleBound = false;
+
+function flushStoreSync(): void {
+  if (!storeDirty || !cachedStore) return;
+  try {
+    writeJson(STORE_KEY, cachedStore);
+    storeDirty = false;
+  } catch {
+    /* keep storeDirty = true so the next flush or action retries */
+  }
+}
+
+export function flushLocalRecords(): void {
+  flushScheduled = false;
+  flushStoreSync();
+}
+
+function scheduleFlush(): void {
+  storeDirty = true;
+  if (flushScheduled) return;
+  flushScheduled = true;
+  const run = () => {
+    flushScheduled = false;
+    flushStoreSync();
+  };
+  if (typeof queueMicrotask === "function") queueMicrotask(run);
+  else Promise.resolve().then(run);
+}
+
+function bindLifecycle(): void {
+  if (lifecycleBound || typeof window === "undefined") return;
+  lifecycleBound = true;
+  try {
+    const onFlush = () => flushStoreSync();
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        flushStoreSync();
+      }
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === STORE_KEY && !storeDirty) {
+        cachedStore = null;
+      }
+    };
+    window.addEventListener("pagehide", onFlush);
+    window.addEventListener("beforeunload", onFlush);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("storage", onStorage);
+  } catch {
+    /* ignore in non-browser/restricted environments */
+  }
+}
+
 function loadStore(): Store {
-  return readJson<Store>(STORE_KEY, {});
+  bindLifecycle();
+  if (!cachedStore) {
+    cachedStore = readJson<Store>(STORE_KEY, {});
+  }
+  return cachedStore;
 }
 
 function saveStore(store: Store) {
-  writeJson(STORE_KEY, store);
+  cachedStore = store;
+  scheduleFlush();
 }
 
 function collectionOf(store: Store, name: string): Record<string, Rec> {
@@ -132,8 +195,10 @@ export async function localRecordsApi(action: string, args: any): Promise<any> {
   if (action === "records.delete") {
     const id = assertSafeKey(args?.id, "id");
     const existed = Object.hasOwn(col, id);
-    delete col[id];
-    saveStore(store);
+    if (existed) {
+      delete col[id];
+      saveStore(store);
+    }
     return { deleted: existed };
   }
 

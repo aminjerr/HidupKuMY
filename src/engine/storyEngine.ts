@@ -1371,10 +1371,11 @@ export function archiveNarrativeEntry(
    Never mutates cash, stats, NPCs, or relationships. */
 export function syncStoryLayersForMonth(g: any): { added: number; skipped: boolean } {
   if (!g || g.dead) return { added: 0, skipped: true };
-  const s = ensureStoryState(g);
   const age = yearOf(g);
   const month = nowOf(g) % 12;
   const tickKey = `${age}:${month}`;
+  if (g.hse?.story?.lastLayerSyncTick === tickKey) return { added: 0, skipped: true };
+  const s = ensureStoryState(g);
   if (s.lastLayerSyncTick === tickKey) return { added: 0, skipped: true };
 
   let added = 0;

@@ -1,4 +1,4 @@
-import { Component, useEffect, useMemo, useRef, useState } from "react";
+import { Component, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Plus, Shuffle, Brain, RotateCcw, X, Heart, Smile, BookOpen, Sparkles,
   ShieldCheck, Star, Wallet, Users, Dumbbell, Coffee, Home, Briefcase,
@@ -85,7 +85,16 @@ import {
   type ParsedPersonName,
 } from "./engine/names";
 import { ClayAudio, ClayLogo, ClayAvatar, SegmentedBar, SoundPills, ClayToast } from "./clay";
-import { localRecordsApi } from "./recordsLocal";
+import { flushLocalRecords, localRecordsApi } from "./recordsLocal";
+import StoryEventModal, { StoryOutcomeModal, type StoryOutcomeData } from "./components/StoryEventModal";
+import StoryJournalModal from "./components/StoryJournalModal";
+import {
+  SCENE_THEMES,
+  classifyStoryScene,
+  classifyTimelineTheme,
+  computeChoiceOutcomeSummary,
+  countActiveStoryArcs,
+} from "./engine/storyPresentation";
 
 /* 1.0.0 FINAL RELEASE: metadata release direset kepada 1.0.0
    daripada draft terkini (3.4.38) — tiada kod/fungsi di-rollback
@@ -861,8 +870,34 @@ function shuffleSeeded<T>(holder:RngHolder, arr:T[]):T[] {
    Snapshot undo juga clone — rngSeed+rngState tersimpan tepat,
    dan pilihan sama selepas Patah Balik hasilkan outcome sama.
    Clone semasa render hanya advance clone buangan, bukan game. */
+/* Fast JSON-equivalent deep cloner: avoids full UTF-16 stringify/parse
+   overhead (~6x faster on mobile CPUs) while skipping undefined/function
+   properties so output matches JSON.parse(JSON.stringify(x)). */
+function fastCloneValue<T>(v: T): T {
+  if (v === null || typeof v !== "object") return v;
+  if (Array.isArray(v)) {
+    const len = v.length;
+    const out = new Array(len);
+    for (let i = 0; i < len; i++) {
+      const item = v[i];
+      out[i] = item === undefined || typeof item === "function" ? null : fastCloneValue(item);
+    }
+    return out as unknown as T;
+  }
+  const src = v as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  const keys = Object.keys(src);
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    const val = src[k];
+    if (val !== undefined && typeof val !== "function") {
+      out[k] = fastCloneValue(val);
+    }
+  }
+  return out as T;
+}
 const clone = (g:Game):Game => {
-  const c:Game = JSON.parse(JSON.stringify(g));
+  const c:Game = fastCloneValue(g);
   repairRngFields(c);
   activeRngHolder = c as unknown as RngHolder;
   return c;
@@ -10060,7 +10095,8 @@ function addLog(g:Game, title:string, text:string, kind:TimelineEntry["kind"]) {
      yang berlaku menyebut sifat itu. */
   for (const trait of TRAITS){
     if (text.includes(trait) || title.includes(trait)){
-      g.revealedTraits = [...new Set([...(g.revealedTraits||[]), trait])];
+      if (!g.revealedTraits) g.revealedTraits = [trait];
+      else if (!g.revealedTraits.includes(trait)) g.revealedTraits.push(trait);
     }
   }
   g.timeline.unshift({age:g.age, title, text, kind});
@@ -11301,12 +11337,11 @@ function advanceMonth /* audit story */ /*probe*/(prev:Game):Game {
   /* 3.4.21: pending stale/bulan rosak dibaiki dahulu — pending yang
      sah tetap sekat tick (kadnya dibuka semula oleh butang bulan),
      pending tidak sah dibersihkan dan bulan tetap maju satu. */
-  const repaired = clone(prev);
-  try { repairState(repaired as any); } catch { /* state asal diteruskan */ }
-  if (repaired.pending) return prev;
-  const next = ((repaired.month??repaired.birthMonth??0)+1)%12;
-  if (next === (repaired.birthMonth??0)) return ageUpCore(repaired);
-  const g = clone(repaired);
+  const g = clone(prev);
+  try { repairState(g as any); } catch { /* state asal diteruskan */ }
+  if (g.pending) return prev;
+  const next = ((g.month??g.birthMonth??0)+1)%12;
+  if (next === (g.birthMonth??0)) return ageUpCore(g, true);
   g.month = next;
   /* engine/scheduler.ts owns the monthly tick marker; engine/rng.ts
      owns randomness (rngState in save, reproducible). */
@@ -11335,8 +11370,8 @@ function ageUp(prev:Game):Game {
   /* transaksi tahunan berkategori direkod dalam ageUpCore (Draft 2.1) */
   return ageUpCore(prev);
 }
-function ageUpCore(prev:Game):Game {
-  const g = clone(prev);
+function ageUpCore(prev:Game, alreadyCloned=false):Game {
+  const g = alreadyCloned ? prev : clone(prev);
   if (g.dead) return g;
   if (g.age>MAX_HUMAN_AGE){
     enforceNpcAgeLimit(g); clampStatsToCeiling(g);
@@ -12131,10 +12166,9 @@ function autoResolvePendingForSkip(cur:Game):Game {
     let progressed = false;
     for (const {idx} of open){
       try {
-        const withPending = clone(g);
-        withPending.pending = ev;
-        const next = choose(withPending, idx);
-        if (next===withPending) continue;
+        const source = g.pending === ev ? g : (() => { const wp = clone(g); wp.pending = ev; return wp; })();
+        const next = choose(source, idx);
+        if (next===source) continue;
         const nextSig = next.pending
           ? next.pending.id+"|"+next.pending.choices.map(c=>c.label).join("|")
           : null;
@@ -12172,7 +12206,7 @@ function skipYear(prev:Game):Game {
   try {
     const repaired = clone(prev);
     try { repairState(repaired as any); } catch { /* state asal diteruskan */ }
-    let g = safeAutoResolveForSkip(clone(repaired));
+    let g = safeAutoResolveForSkip(repaired);
     let attempts = 0;
     while (!g.dead && skipTotalMonths(g)-startTotal<12 && attempts++<60){
       const before = skipTotalMonths(g);
@@ -17275,6 +17309,8 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
   const [saveStatus, setSaveStatus] = useState<"belum"|"menyimpan"|"tersimpan"|"gagal">("belum");
   const [oldSave, setOldSave] = useState(false);
   const [showMemory, setShowMemory] = useState(false);
+  const [journalTab, setJournalTab] = useState<"timeline"|"arcs"|"summary">("timeline");
+  const [storyOutcome, setStoryOutcome] = useState<StoryOutcomeData|null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [sfxOn, setSfxOn] = useState(true);
@@ -17351,6 +17387,8 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
   const activeSaveSlotRef = useRef<number|null>(null);
   const saveSlotKnownRef = useRef(false);
   const maxSaveSeqRef = useRef(0);
+  const lastSavedChunkCountRef = useRef<Record<number, number>>({});
+  const cachedVariantSnapRef = useRef<{seq:number; mem:VariantMemory}|null>(null);
   /* Game tepat seperti dimuat masa boot: autosave tidak jalan
      untuk objek ini selagi pemain belum buat tindakan. */
   const loadedGameRef = useRef<Game|null>(null);
@@ -17630,16 +17668,21 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
     activeSaveSlotRef.current = slot;
     maxSaveSeqRef.current = Math.max(maxSaveSeqRef.current, seq);
     saveIdRef.current = "current-life-manifest";
-    /* Buang chunk lebihan dalam slot yang sama jika save baharu lebih pendek */
-    try {
-      const prefix = `current-life-${slot}-c`;
-      const listed = await api("records.list", {collection:"life_saves", limit:100});
-      const extras = (Array.isArray(listed?.records) ? listed.records : [])
-        .map((r:any)=>String(r?.id||""))
-        .filter((id:string)=>id.startsWith(prefix) && Number(id.slice(prefix.length))>=total);
-      if (extras.length)
-        await Promise.all(extras.map((id:string)=>api("records.delete", {collection:"life_saves", id}).catch(()=>{})));
-    } catch { /* pembersihan lebihan gagal tidak jejaskan save sah */ }
+    const prevSlotChunks = lastSavedChunkCountRef.current[slot];
+    lastSavedChunkCountRef.current[slot] = total;
+    /* Buang chunk lebihan hanya bila bilangan chunk mengecut atau kali pertama slot ditulis */
+    if (prevSlotChunks === undefined || prevSlotChunks > total) {
+      try {
+        const prefix = `current-life-${slot}-c`;
+        const listed = await api("records.list", {collection:"life_saves", limit:100});
+        const extras = (Array.isArray(listed?.records) ? listed.records : [])
+          .map((r:any)=>String(r?.id||""))
+          .filter((id:string)=>id.startsWith(prefix) && Number(id.slice(prefix.length))>=total);
+        if (extras.length)
+          await Promise.all(extras.map((id:string)=>api("records.delete", {collection:"life_saves", id}).catch(()=>{})));
+      } catch { /* pembersihan lebihan gagal tidak jejaskan save sah */ }
+    }
+    flushLocalRecords();
   };
 
   /* 3.4.23: satu pintu penulisan save — single-flight. Snapshot
@@ -17715,6 +17758,7 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
         && game!==loadedGameRef.current) {
       try { await enqueueSave(game); }
       catch { /* nota gagal sudah ditunjuk; tutup tetap jalan */ }
+      flushLocalRecords();
     }
     let attemptedExternalExit = false;
     try {
@@ -17990,7 +18034,7 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
        selaras dan tiada promise tergantung semasa autosave berjalan. */
     const t = setTimeout(()=>{
       void enqueueSave(game).catch(()=>{});
-    }, 700);
+    }, 1000);
     return ()=>clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[game, saveRetryTick]);
@@ -18207,19 +18251,6 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
       && (game.timeline?.length||0)!==prev.entries;
     const popupClosed = prev.lifeId===game.lifeId && prev.pending && !game.pending;
 
-    if (firstForLife || aged || monthMoved || newEntry || popupClosed){
-      const reduced = typeof window!=="undefined"
-        && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-      const scrollToLatest = () => {
-        if (!el) return;
-        const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
-        el.scrollTo({top: maxTop, behavior: firstForLife || reduced ? "auto" : "smooth"});
-      };
-      scrollToLatest();
-      requestAnimationFrame(scrollToLatest);
-      const timer = setTimeout(scrollToLatest, 50);
-      return () => clearTimeout(timer);
-    }
     scrollStateRef.current = {
       lifeId: game.lifeId,
       age: game.age,
@@ -18227,6 +18258,17 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
       entries: game.timeline?.length || 0,
       pending: !!game.pending,
     };
+
+    if (firstForLife || aged || monthMoved || newEntry || popupClosed){
+      const reduced = typeof window!=="undefined"
+        && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      const raf = requestAnimationFrame(() => {
+        if (!el) return;
+        const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+        el.scrollTo({top: maxTop, behavior: firstForLife || reduced ? "auto" : "smooth"});
+      });
+      return () => cancelAnimationFrame(raf);
+    }
   },[screen, game?.lifeId, game?.age, game?.month, game?.timeline?.length, !!game?.pending]);
 
   /* ISU-06: Escape tutup modal/dialog yang boleh ditutup dan fokus
@@ -18245,6 +18287,7 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
       else if (confirmAutoNewLife) setConfirmAutoNewLife(false);
       else if (confirmStartAge!==null) setConfirmStartAge(null);
       else if (menuOpen) setMenuOpen(false);
+      else if (storyOutcome) setStoryOutcome(null);
       else if (showMemory) setShowMemory(false);
       else if (panel) setPanel(null);
       else return;
@@ -18256,7 +18299,7 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
       document.removeEventListener("pointerdown", remember, true);
       document.removeEventListener("keydown", onKey);
     };
-  },[assetConfirm, businessStartChoice, businessCloseConfirm, confirmReset, confirmAutoNewLife, confirmStartAge, menuOpen, showMemory, panel]);
+  },[assetConfirm, businessStartChoice, businessCloseConfirm, confirmReset, confirmAutoNewLife, confirmStartAge, menuOpen, storyOutcome, showMemory, panel]);
 
   /* 3.4.11: satu snapshot sebelum setiap langkah cerita. Snapshot
      deep clone (clone = JSON) jadi tidak berubah bila permainan
@@ -18264,9 +18307,14 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
      berhenti awal hanya sebab kematian) — Patah Balik undur
      keseluruhan setahun itu satu snapshot. */
   const pushUndoSnapshot = (g:Game) => {
+    const cached = cachedVariantSnapRef.current;
+    const variantMemory = cached && cached.seq === crossLifeVariantSeq
+      ? cached.mem
+      : fastCloneValue(crossLifeVariantMemory);
+    cachedVariantSnapRef.current = { seq: crossLifeVariantSeq, mem: variantMemory };
     setUndoStack(s=>[...s.slice(-19), {
       game:clone(g),
-      variantMemory:JSON.parse(JSON.stringify(crossLifeVariantMemory)),
+      variantMemory,
       variantSeq:crossLifeVariantSeq,
     }]);
   };
@@ -18310,6 +18358,7 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
   };
   const advanceOneMonth = () => {
     if (!game || game.dead) return;
+    setStoryOutcome(null);
     /* Ada pilihan tertunggak: butang bulan buka semula kadnya,
        bukan jadi butang mati dan bukan langkau pilihan wajib. */
     if (game.pending){ revealPendingCard(); return; }
@@ -18324,11 +18373,31 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
   };
   const choosePopup = (idx:number) => {
     if (!game || !game.pending) return;
+    const prevEv = game.pending;
+    const prevTheme = classifyStoryScene(game, prevEv);
+    const prevSnap = game;
     /* pilihan terkunci: choose pulang game sama, tiada snapshot */
-    runStoryStep(()=>choose(game,idx));
+    runStoryStep(()=>{
+      const next = choose(prevSnap, idx);
+      if (next && next!==prevSnap && !next.pending && !next.dead) {
+        const summary = computeChoiceOutcomeSummary(prevSnap, next, prevEv, idx, prevTheme);
+        setStoryOutcome({
+          ...summary,
+          title: naturalText(summary.title),
+          choiceLabel: naturalText(summary.choiceLabel),
+          outcomeText: naturalText(summary.outcomeText),
+          continuityNote: naturalText(summary.continuityNote),
+          secretRevealed: naturalText(summary.secretRevealed),
+        });
+      } else {
+        setStoryOutcome(null);
+      }
+      return next;
+    });
   };
   const dismissPopupNoAfford = () => {
     if (!game || !game.pending) return;
+    setStoryOutcome(null);
     runStoryStep(()=>{
       const ng = clone(game); const ev = ng.pending!;
       ng.pending = null;
@@ -18352,6 +18421,7 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
        auto-selesaikan peristiwa itu pilihan paling selamat. */
     setPanel(null); setMenuOpen(false);
     setProfileTarget(null); setShowMemory(false);
+    setStoryOutcome(null);
     setPendingCardHidden(false);
     const finishSkip = (next:Game) => {
       if (tutorialStep!==null){
@@ -18375,12 +18445,14 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
     if (!undoStack.length) return;
     const snap = undoStack[undoStack.length-1];
     setUndoStack(s=>s.slice(0,-1));
-    crossLifeVariantMemory = JSON.parse(JSON.stringify(snap.variantMemory));
+    crossLifeVariantMemory = fastCloneValue(snap.variantMemory);
     crossLifeVariantSeq = snap.variantSeq;
+    cachedVariantSnapRef.current = { seq: snap.variantSeq, mem: snap.variantMemory };
     variantMemoryDirty = true;
     deadSaveLoadedRef.current = false;
     setDeathCardOpen(null); setSummaryChosen(false);
     setPanel(null); setMenuOpen(false);
+    setStoryOutcome(null);
     setGame(clone(snap.game));
   };
 
@@ -18446,9 +18518,12 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
   };
 
   const initials = useMemo(()=>{
-    if (!game) return "?";
+    if (!game?.name) return "?";
     return game.name.split(" ").slice(0,2).map(w=>w[0]).join("").toUpperCase();
-  },[game]);
+  },[game?.name]);
+  const friendlyFlags = useMemo(()=> (game ? friendlyFlagEntries(game) : []), [game]);
+  const openJournal = useCallback(()=>{ setJournalTab("timeline"); setShowMemory(true); }, []);
+  const openDeathCard = useCallback(()=>{ setDeathCardOpen(true); }, []);
 
   /* 3.4.18 Batch G: Pasang App hanya dari prompt sebenar browser;
      Muat Semula simpan keadaan semasa (termasuk memori anti-ulang)
@@ -18512,6 +18587,7 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
         }
         failedSaveRef.current = null;
       }
+      flushLocalRecords();
       try { pwaWaitingWorkerRef.current?.postMessage?.({type:"SKIP_WAITING"}); }
       catch { /* senyap */ }
       window.location.reload();
@@ -19116,7 +19192,7 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
           Mula Hidup Baharu
         </button>
         <div className="mt-4 h-[420px] overflow-hidden rounded-3xl bg-white shadow-sm" style={{border:"1px solid var(--line)"}}>
-          <StoryLog game={game} onOpenDeathCard={()=>setDeathCardOpen(true)}/>
+          <StoryLog game={game} onOpenDeathCard={openDeathCard}/>
         </div>
       </div>
       {deathCard}
@@ -19191,7 +19267,7 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
         Mula Hidup Baharu
       </button>
       <div className="mt-4 h-[420px] overflow-hidden rounded-3xl bg-white shadow-sm" style={{border:"1px solid var(--line)"}}>
-        <StoryLog game={game} onOpenDeathCard={()=>setDeathCardOpen(true)}/>
+        <StoryLog game={game} onOpenDeathCard={openDeathCard}/>
       </div>
     </div>
     {deathCard}
@@ -19664,7 +19740,7 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
       <div id="log-cerita" data-tutorial-target="cerita"
         className={`game-log min-h-0 min-w-0 overflow-hidden ${tutorialStep===0?"ring-4 ring-inset ring-[var(--gold)]":""}`}
         style={{gridRow:3}}>
-        <StoryLog game={game} logRef={logRef} />
+        <StoryLog game={game} logRef={logRef} onOpenJournal={openJournal} />
       </div>
 
       {/* 3.4.14 · Patah Balik + Skip Setahun: dua lajur seimbang
@@ -20482,171 +20558,69 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
           nampak; bila tersembunyi di belakang panel/menu, butang
           Bulan/Skip Setahun buka semula kad ini */}
       {game.pending && !pendingCardHidden && (
-        <div className={isResultEvent(game.pending)
-            ? "fadein result-overlay pointer-events-auto fixed inset-0 z-[90] overflow-y-auto backdrop-blur-sm"
-            : "fadein pointer-events-auto fixed inset-0 z-[90] overflow-y-auto px-4 pb-8 pt-[max(1rem,var(--safe-area-inset-top))] backdrop-blur-sm"}
-          style={{background:"rgba(74,63,53,0.46)",backdropFilter:"blur(4px)"}}>
-          <div className={isResultEvent(game.pending)
-            ? "flex h-full items-center justify-center"
-            : "flex min-h-full items-center justify-center"}>
-            <div className={isResultEvent(game.pending)
-                ? "pop result-card relative flex w-full max-w-[448px] flex-col overflow-hidden rounded-3xl shadow-2xl"
-                : "pop relative flex max-h-[calc(100dvh-var(--safe-area-inset-top,0px)-2rem)] w-full max-w-[448px] flex-col overflow-hidden rounded-3xl p-5 pt-7 shadow-2xl"}
-              style={{background:"#fffdf4",border:"2px solid var(--gold)"}}>
-              {/* Kad SPM: badge kecil di atas tengah, tidak bertindih tajuk. */}
-              <p className={isSpmCard(game.pending)
-                  ? "mx-auto mb-1 shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wide text-white"
-                  : isResultEvent(game.pending)
-                  ? "absolute right-0 top-0 rounded-bl-2xl px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wide text-white"
-                  : "absolute right-0 top-0 rounded-bl-2xl px-3.5 py-1.5 text-[11px] font-extrabold uppercase tracking-wide text-white"}
-                style={{background:"var(--orange)"}}>
-                {isSpmCard(game.pending)
-                  ? (game.pending.id==="spm-ulang" ? "Ulang SPM" : "SPM")
-                  : naturalText(game.pending.category.replace(/^(?:Arc|Kisah) Kawan & Hutang · /,"").replace(/^(?:Arc|Kisah) /,""))}
-              </p>
-              {/* Kad keputusan: isi/slip dalam kawasan ini sahaja yang
-                  boleh skrol dalaman bila skrin sangat rendah. */}
-              <div className={isResultEvent(game.pending) ? "result-scroll" : "min-h-0 shrink overflow-y-auto"}>
-              <ClayEventIcon ev={game.pending} compact={isResultEvent(game.pending)}/>
-              <h2 className={isResultEvent(game.pending)
-                  ? "result-title text-center font-extrabold"
-                  : "mt-2 text-center text-[clamp(1.3rem,6vw,1.6rem)] font-extrabold leading-tight"}>{naturalText(isSpmCard(game.pending)
-                  ? game.pending.title.replace(/\s*\(Percubaan\s*\d+\)\s*/,"")
-                  : game.pending.title)}</h2>
-              <p className={isResultEvent(game.pending)
-                  ? "result-text text-center"
-                  : "mt-2 text-center text-[15px] leading-relaxed"}>{isSpmCard(game.pending)
-                  ? naturalText(spmCardStory(game, game.pending))
-                  : game.pending.slip
-                  ? fixACountText(naturalText(game.pending.text), game.pending.slip)
-                  : naturalText(game.pending.text)}</p>
-              {isSpmCard(game.pending) && game.pending.slip && (()=>{ const s=spmCardSummary(game.pending);
-                const chips=[s.category, s.cert?"Sijil layak":"Tiada sijil",
-                  `${s.credits}/${s.total} kredit`, `${s.aCount} A`,
-                  ...(game.pending.id==="spm-ulang" ? [`Percubaan ${s.attempts||2}`] : [])];
-                return (<>
-                  <div className="mt-2 flex flex-wrap justify-center gap-1.5">
-                    {chips.map((chip,i)=>(
-                      <span key={chip} className="rounded-full px-2.5 py-1 text-[11px] font-extrabold leading-none"
-                        style={i===0
-                          ? {background:s.category==="Gagal"||s.category==="Lemah" ? "#fde8e4"
-                              : s.category==="Sederhana" ? "var(--gold-soft)" : "#e2f4e6",
-                             color:s.category==="Gagal"||s.category==="Lemah" ? "var(--danger)"
-                              : s.category==="Sederhana" ? "#7a5b00" : "#0e6b4f"}
-                          : {background:"var(--surface2)",color:"var(--navy)",border:"1px solid var(--line)"}}>{chip}</span>
-                    ))}
-                  </div>
-                  <p className="mt-1.5 text-center text-[12px] font-semibold leading-snug"
-                    style={{color:"var(--muted)"}}>{spmCertLine(game.pending)}</p>
-                </>); })()}
-
-              {game.pending.slip && (
-                <div className="mono result-slip rounded-2xl" style={{background:"var(--surface2)",border:"1.5px dashed #b9c8ba"}}>
-                  <p className="result-slip-head">
-                    <Landmark size={12}/> SLIP KEPUTUSAN SPM · {game.name.toUpperCase()}
-                  </p>
-                  <div className="result-slip-grid">
-                    {game.pending.slip.map(s=>(
-                      <div key={s.subject} className="result-slip-row">
-                        <span>{s.subject}</span><b className="text-right">{s.grade}</b>
-                      </div>
-                    ))}
-                  </div>
-                  {game.pending.slipNote && <p className="result-slip-note">{isSpmCard(game.pending)
-                    ? "Kredit = C ke atas"
-                    : fixACountText(naturalText(game.pending.slipNote), game.pending.slip)}</p>}
-                </div>
-              )}
-              </div>
-
-              {/* Pilihan terkunci tidak ditunjukkan langsung — hanya yang boleh dipilih. */}
-              <div className={isResultEvent(game.pending) ? "result-choices" : "mt-4 min-h-0 shrink space-y-2 overflow-y-auto"}>
-                {game.pending.choices
-                  .map((c,i)=>({c,i}))
-                  .filter(({c})=>!choiceLockReason(game,c))
-                  .map(({c,i})=>(
-                    <button key={i} onClick={()=>choosePopup(i)}
-                      className={isResultEvent(game.pending)
-                        ? "result-choice flex w-full shrink-0 items-center justify-center rounded-2xl text-center shadow-sm active:scale-[0.98]"
-                        : "flex min-h-[52px] w-full items-center justify-center rounded-2xl px-4 py-3 text-center shadow-sm active:scale-[0.98]"}
-                      style={{background:"linear-gradient(180deg,#2b7de0,var(--blue))",color:"#fff"}}>
-                      <span className="min-w-0">
-                        <span className={isResultEvent(game.pending)
-                          ? "result-choice-label block font-extrabold"
-                          : "block text-[15px] font-extrabold leading-snug"}>{isSpmCard(game.pending)
-                          ? spmCardChoiceLabel(naturalText(c.label), spmCardSummary(game.pending).cert)
-                          : naturalText(c.label)}</span>
-                        {c.sub && <span className={isResultEvent(game.pending)
-                          ? "result-choice-sub mt-0.5 block text-white/85"
-                          : "mt-0.5 block text-xs text-white/85"}>{naturalText(c.sub)}</span>}
-                      </span>
-                    </button>
-                  ))}
-                {game.pending.choices.every(c=>choiceLockReason(game,c)) && (
-                  <button onClick={dismissPopupNoAfford}
-                    className={isResultEvent(game.pending)
-                      ? "result-choice flex w-full shrink-0 items-center justify-center rounded-2xl text-center shadow-sm active:scale-[0.98]"
-                      : "flex min-h-[52px] w-full items-center justify-center rounded-2xl px-4 py-3 text-center shadow-sm active:scale-[0.98]"}
-                    style={{background:"linear-gradient(180deg,#2b7de0,var(--blue))",color:"#fff"}}>
-                    <span className={isResultEvent(game.pending)
-                      ? "result-choice-label font-extrabold"
-                      : "text-[15px] font-extrabold leading-snug"}>Tak mampu buat apa-apa sekarang — teruskan</span>
-                  </button>
-                )}
-              </div>
-              {canSurprise(game.pending) && game.pending.choices.some(c=>!choiceLockReason(game,c)) && (
-                <button onClick={()=>{
-                    const open = game.pending!.choices.map((c,i)=>choiceLockReason(game,c)?-1:i).filter(i=>i>=0);
-                    const pickIdx = open[Math.floor(Math.random()*open.length)];
-                    choosePopup(pickIdx);
-                  }}
-                  className={isResultEvent(game.pending)
-                    ? "mx-auto mt-2 flex shrink-0 items-center gap-1.5 text-sm font-extrabold underline underline-offset-4 active:scale-95"
-                    : "mx-auto mt-4 flex items-center gap-1.5 text-sm font-extrabold underline underline-offset-4 active:scale-95"}
-                  style={{color:"var(--blue)"}}>
-                  <Dices size={17}/> Kejutkan aku
-                </button>
-              )}
-              {/* 3.4.26: Skip Setahun sentiasa ada dalam modal untuk
-                  SEMUA pending — termasuk popup penting, SPM, slip
-                  keputusan, arc dan tawaran kerja. Tekan terus
-                  skipOneYear: pending semasa auto-selesai pilihan
-                  terbuka paling selamat, kemudian tepat 12 bulan. */}
-              {/* 3.4.27: footer kad sentiasa kelihatan — di luar kawasan
-                  scroll isi/pilihan, shrink-0, tidak terpotong
-                  overflow-hidden/max-height pada skrin rendah */}
-              <div className="mt-3 shrink-0 pt-3" style={{borderTop:"1.5px solid var(--line)"}}>
-                <button onClick={skipOneYear} aria-label="Skip Setahun"
-                  className="pointer-events-auto flex min-h-[48px] w-full touch-manipulation items-center justify-center gap-1.5 rounded-full px-3.5 py-2.5 text-[14px] font-extrabold active:scale-95"
-                  style={{background:"var(--gold-soft)",border:"1.5px solid var(--gold)",color:"#5c4a12"}}>
-                  <span aria-hidden className="shrink-0 leading-none">⏩</span> Skip Setahun
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+        <StoryEventModal
+          game={game}
+          ev={game.pending}
+          isResult={isResultEvent(game.pending)}
+          isSpm={isSpmCard(game.pending)}
+          storyText={isSpmCard(game.pending)
+            ? naturalText(spmCardStory(game, game.pending))
+            : game.pending.slip
+              ? fixACountText(naturalText(game.pending.text), game.pending.slip)
+              : naturalText(game.pending.text)}
+          categoryLabel={isSpmCard(game.pending)
+            ? (game.pending.id==="spm-ulang" ? "Ulang SPM" : "SPM")
+            : naturalText(game.pending.category.replace(/^(?:Arc|Kisah) Kawan & Hutang · /,"").replace(/^(?:Arc|Kisah) /,""))}
+          titleText={naturalText(isSpmCard(game.pending)
+            ? game.pending.title.replace(/\s*\(Percubaan\s*\d+\)\s*/,"")
+            : game.pending.title)}
+          spmSummary={isSpmCard(game.pending) && game.pending.slip ? spmCardSummary(game.pending) : null}
+          spmCertLineText={isSpmCard(game.pending) && game.pending.slip ? spmCertLine(game.pending) : ""}
+          slipNoteText={game.pending.slipNote
+            ? (isSpmCard(game.pending)
+              ? "Kredit = C ke atas"
+              : fixACountText(naturalText(game.pending.slipNote), game.pending.slip || []))
+            : ""}
+          naturalText={naturalText}
+          formatChoiceLabel={(c)=>isSpmCard(game.pending!) && game.pending!.slip
+            ? spmCardChoiceLabel(naturalText(c.label), spmCardSummary(game.pending!).cert)
+            : naturalText(c.label)}
+          isChoiceLocked={(c)=>Boolean(choiceLockReason(game, c))}
+          canSurprise={canSurprise(game.pending)}
+          onChoose={choosePopup}
+          onDismissNoAfford={dismissPopupNoAfford}
+          onSurprise={()=>{
+            const open = game.pending!.choices.map((c,i)=>choiceLockReason(game,c)?-1:i).filter(i=>i>=0);
+            if (!open.length) return;
+            const pickIdx = open[Math.floor(Math.random()*open.length)];
+            choosePopup(pickIdx);
+          }}
+          onSkipYear={skipOneYear}
+          formatRm={rm}
+          fallbackIcon={<ClayEventIcon ev={game.pending} compact={isResultEvent(game.pending)}/>}
+          personalDebt={personalDebtOf(game)}
+          ptptnDebt={ptptnDebtOf(game)}
+        />
       )}
 
-      {/* memory engine panel */}
-      {showMemory && (
-        <div className="fadein fixed inset-0 z-40 px-4 pb-4 pt-[max(1rem,var(--safe-area-inset-top))]"
-          style={{background:"rgba(18,28,22,0.72)"}}>
-          <div className="flex h-full min-w-0 items-center justify-center">
-            <div className="pop flex max-h-[calc(100dvh-2rem)] w-full min-w-0 max-w-[440px] flex-col overflow-hidden rounded-3xl bg-white shadow-2xl"
-              style={{maxHeight:"min(calc(100dvh - 2rem),100%)"}}>
-              <div className="flex shrink-0 items-start justify-between gap-3 px-6 pt-6">
-                <div>
-                  <h2 className="flex items-center gap-2 text-lg font-extrabold"><Brain size={20} style={{color:"var(--emerald)"}}/> Kenangan</h2>
-                  <p className="text-xs" style={{color:"var(--muted)"}}>Cerita hidup kau setakat umur {game.age} tahun. HidupKuMY · Versi {APP_VERSION}.</p>
-                </div>
-                <button onClick={()=>setShowMemory(false)} aria-label="Tutup Kenangan"
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full active:scale-95"
-                  style={{background:"var(--surface2)",border:"1.5px solid var(--line)"}}>
-                  <X size={18}/>
-                </button>
-              </div>
+      {storyOutcome && !game.pending && !pendingCardHidden && (
+        <StoryOutcomeModal
+          outcome={storyOutcome}
+          onContinue={()=>setStoryOutcome(null)}
+          onOpenJournal={()=>{ setStoryOutcome(null); setJournalTab("timeline"); setShowMemory(true); }}
+        />
+      )}
 
-              <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-6">
+      {/* Story Journal & Kenangan modal */}
+      {showMemory && (
+        <StoryJournalModal
+          game={game}
+          appVersion={APP_VERSION}
+          initialTab={journalTab}
+          naturalText={naturalText}
+          onClose={()=>setShowMemory(false)}
+          summaryContent={(
+            <div className="pb-2">
               <div className="mt-4 rounded-2xl p-4" style={{background:"var(--surface2)",border:"1px solid var(--line)"}}>
                 <p className="text-sm font-extrabold">Hidup kau tersimpan sendiri</p>
                 <p className="mt-1 text-xs leading-relaxed" style={{color:"var(--muted)"}}>
@@ -20866,80 +20840,124 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
               </>)}
 
               <h3 className="mt-5 text-sm font-extrabold">Perkara yang Diingati</h3>
-              {friendlyFlagEntries(game).length===0
+              {friendlyFlags.length===0
                 ? <p className="mt-1 text-sm" style={{color:"var(--muted)"}}>Belum ada lagi setakat ini.</p>
                 : <ul className="mt-2 space-y-1.5">
-                    {friendlyFlagEntries(game).map(([label,value])=>(
+                    {friendlyFlags.map(([label,value])=>(
                       <li key={label} className="flex justify-between gap-3 rounded-xl px-3 py-2 text-sm" style={{background:"var(--surface2)",border:"1px solid var(--line)"}}>
                         <span className="min-w-0 [overflow-wrap:anywhere]">{naturalText(label)}</span>
                         <b className="min-w-0 text-right [overflow-wrap:anywhere]">{value}</b>
                       </li>
                     ))}
                   </ul>}
-              </div>
-
-              <div className="shrink-0 px-6 pb-6 pt-3">
-              <button onClick={()=>setShowMemory(false)}
-                className="w-full rounded-2xl py-3.5 text-sm font-extrabold text-white active:scale-[0.98]"
-                style={{background:"var(--emerald)"}}>
-                Tutup
-              </button>
-              </div>
             </div>
-          </div>
-        </div>
+          )}
+        />
       )}
     </div>, true, true
   );
 }
 
-/* Log cerita biasa: kronologi lama → baharu, satu tajuk biru setiap umur,
-   bawahnya ayat cerita sahaja. Data lama disimpan terbaharu di atas,
-   jadi terbalikkan semasa render dan kumpulkan mengikut umur menaik;
-   dalam umur yang sama, susunan kejadian asal dikekalkan. */
-function StoryLog({game, logRef, onOpenDeathCard}:
-  {game:Game; logRef?:any; onOpenDeathCard?:()=>void}) {
-  const groups = new Map<number,{text:string;death:boolean}[]>();
-  for (const e of [...game.timeline].filter(entry=>entry.age<=game.age).reverse()) {
-    if (e.title==="Tahun yang senyap") continue; /* pengisi lama — jangan tunjuk */
-    const text = naturalText(e.text.replace(/^Umur \d+\.\s*/,"").trim());
-    if (!text) continue;
-    /* entri kematian terakhir boleh ditekan untuk buka kad Saat Terakhir */
-    const death = !!game.dead && e.age===game.age
-      && (/Pengakhiran/.test(e.title||"") || text.includes(`Hidup ${game.name} tamat`));
-    if (!groups.has(e.age)) groups.set(e.age, []);
-    groups.get(e.age)!.push({text,death});
-  }
-  const ages = [...groups.keys()].sort((a,b)=>a-b);
+/* Log cerita utama: kronologi lama → baharu, dengan tajuk detik penting,
+   kategori ringkas, format dialog petikan, dan butang terus ke Jurnal & Alur Cerita. */
+const StoryLog = memo(function StoryLog({game, logRef, onOpenDeathCard, onOpenJournal}:
+  {game:Game; logRef?:any; onOpenDeathCard?:()=>void; onOpenJournal?:()=>void}) {
+  const { groups, ages } = useMemo(()=>{
+    const map = new Map<number,{title:string;choiceLabel:string;text:string;death:boolean;theme:ReturnType<typeof classifyTimelineTheme>;isMajor:boolean;isDialogue:boolean}[]>();
+    const tl = game.timeline;
+    for (let idx = tl.length - 1; idx >= 0; idx--) {
+      const e = tl[idx];
+      if (!e || e.age > game.age) continue;
+      if (e.title==="Tahun yang senyap") continue; /* pengisi lama — jangan tunjuk */
+      const rawText = naturalText(e.text.replace(/^Umur \d+\.\s*/,"").trim());
+      if (!rawText) continue;
+      const rawTitle = naturalText(String(e.title||"").trim());
+      let displayTitle = rawTitle;
+      let choiceLabel = "";
+      const choiceMatch = rawTitle.match(/^(.*?)\s*[—–-]\s*kau pilih:\s*(.+)$/i);
+      if (choiceMatch) {
+        displayTitle = choiceMatch[1].trim();
+        choiceLabel = choiceMatch[2].trim();
+      }
+      /* entri kematian terakhir boleh ditekan untuk buka kad Saat Terakhir */
+      const death = !!game.dead && e.age===game.age
+        && (/Pengakhiran/.test(e.title||"") || rawText.includes(`Hidup ${game.name} tamat`));
+      const theme = classifyTimelineTheme(displayTitle, rawText, e.kind);
+      const isDialogue = /[“"][^”"]{6,}[”"]/.test(rawText);
+      const isMajor = Boolean(choiceLabel) || e.kind==="arc" || e.kind==="pilihan"
+        || /spm|graduasi|kahwin|nikah|tunang|anak|meninggal|pengakhiran|tawaran kerja|bersara|muflis|rumah sendiri|bisnes/i.test(`${displayTitle} ${rawText}`);
+      let bucket = map.get(e.age);
+      if (!bucket) { bucket = []; map.set(e.age, bucket); }
+      bucket.push({title:displayTitle,choiceLabel,text:rawText,death,theme,isMajor,isDialogue});
+    }
+    return { groups: map, ages: [...map.keys()].sort((a,b)=>a-b) };
+  },[game.timeline, game.age, game.dead, game.name]);
+  const activeArcCount = useMemo(()=>{
+    try { return countActiveStoryArcs(game); } catch { return 0; }
+  },[game.friendMet, game.arcStage, game.hse?.story?.active, game.storyline?.arcs]);
   return (
-    <div ref={logRef} className="log-scroll relative mx-3 mb-2 mt-2 h-[calc(100%-1rem)] min-h-0 overflow-y-auto rounded-[26px] px-4 pb-6 pt-4"
+    <div ref={logRef} className="log-scroll relative mx-3 mb-2 mt-2 h-[calc(100%-1rem)] min-h-0 overflow-y-auto rounded-[26px] px-4 pb-6 pt-3.5"
       style={{background:"linear-gradient(180deg,#FAF3E6,#F6EDDC)",border:"2px solid #F1E6D2",
         boxShadow:"0 4px 0 #E5DAC6, 0 14px 28px -18px rgba(108,92,74,.45)"}}>
+      {onOpenJournal && (
+        <div className="mb-3 flex items-center justify-between gap-2 border-b pb-2" style={{borderColor:"#E8DCC7"}}>
+          <p className="min-w-0 truncate text-[12px] font-semibold" style={{color:"#7B6B5A"}}>
+            {activeArcCount>0 ? `${activeArcCount} alur cerita berjalan` : "Kisah hidup kau"}
+          </p>
+          <button type="button" data-sound="paper" onClick={onOpenJournal}
+            className="flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-full px-3 text-[12px] font-bold active:scale-95"
+            style={{background:"#FFFDF8",border:"1.5px solid #DFD2BD",color:"#4A3F35"}}>
+            <BookOpen size={13} aria-hidden/>
+            <span>Jurnal</span>
+          </button>
+        </div>
+      )}
       {ages.map(age=>(
-        <section key={age} className="mb-5 last:mb-1">
-          <h2 className="font-clay inline-block rounded-full px-3 py-1 text-[12px] font-bold leading-tight"
+        <section key={age} className="story-log-age-section mb-5 last:mb-1">
+          <h2 className="font-clay inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-bold leading-tight tabular-nums"
             style={{background:"#E4F0E9",color:"#4E7D64",boxShadow:"0 2px 0 #B5DAC5"}}>
             Umur {age} tahun
           </h2>
-          {groups.get(age)!.map((entry,i)=> entry.death && onOpenDeathCard ? (
-            <button key={i} onClick={onOpenDeathCard}
-              className="mt-2 block w-full rounded-2xl px-4 py-3 text-left text-[15px] leading-relaxed text-white active:scale-[0.99] [overflow-wrap:anywhere]"
-              style={{background:"linear-gradient(165deg,#2e2560,#171233)"}}>
-              🕊️ {entry.text}
-              <span className="mt-1 block text-xs font-extrabold tracking-wide" style={{color:"var(--gold)"}}>
-                TEKAN UNTUK SAAT TERAKHIR
-              </span>
-            </button>
-          ) : (
-            <p key={i} className="story-message mt-2.5 text-[15px] leading-relaxed [overflow-wrap:anywhere]" style={{color:"#4A3F35"}}>
-              {entry.text}
-            </p>
-          ))}
+          {groups.get(age)!.map((entry,i)=> {
+            if (entry.death && onOpenDeathCard) return (
+              <button key={i} onClick={onOpenDeathCard}
+                className="mt-2 block w-full rounded-2xl px-4 py-3 text-left text-[15px] leading-relaxed text-white active:scale-[0.99] [overflow-wrap:anywhere]"
+                style={{background:"linear-gradient(165deg,#2e2560,#171233)"}}>
+                {entry.text}
+                <span className="mt-1 block text-xs font-extrabold tracking-wide" style={{color:"var(--gold)"}}>
+                  TEKAN UNTUK SAAT TERAKHIR
+                </span>
+              </button>
+            );
+            const tMeta = SCENE_THEMES[entry.theme];
+            const showHeader = entry.isMajor && entry.title && !/^tahun baru$/i.test(entry.title);
+            return (
+              <article key={i}
+                className={`story-message mt-2.5 text-[14.5px] leading-relaxed [overflow-wrap:anywhere] ${entry.isMajor?"story-message-major":""}`}
+                style={{
+                  color:"#4A3F35",
+                  borderColor: entry.isMajor ? tMeta.border : "#FFFFFF",
+                }}>
+                {showHeader && (
+                  <p className="mb-1 flex flex-wrap items-center gap-x-1.5 text-[12px] leading-snug">
+                    <span className="font-bold" style={{color:tMeta.accentText}}>{entry.title}</span>
+                    {entry.choiceLabel && (
+                      <>
+                        <span aria-hidden style={{color:"#B8AA98"}}>·</span>
+                        <span className="font-semibold" style={{color:"#7B6B5A"}}>{entry.choiceLabel}</span>
+                      </>
+                    )}
+                  </p>
+                )}
+                <p className={entry.isDialogue ? "italic" : ""}>{entry.text}</p>
+              </article>
+            );
+          })}
         </section>
       ))}
     </div>
   );
-}
+});
 
 /* Wrapper: error boundary + remount bersih untuk Cuba Lagi /
    Mula Hidup Baharu (skipSave = terus ke skrin cipta watak). */

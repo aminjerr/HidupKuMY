@@ -1,3 +1,5 @@
+import { memo } from "react";
+
 /* ===== ClayAudio — Web Audio tulen ikut template, tiada fail audio ===== */
 class ClayAudioEngine {
   sfxOn = true;
@@ -278,7 +280,7 @@ export function ClayLogo({ className = "" }: { className?: string }) {
    lengan stubby, muka mata oval + hidung kecil + blush. Rambut
    chunky dan pakaian berubah ikut peringkat umur, jantina dan
    benih nama yang sama seperti sebelum ini. */
-export function ClayAvatar({ age, gender, seed = "", full = false, className = "" }:
+export const ClayAvatar = memo(function ClayAvatar({ age, gender, seed = "", full = false, className = "" }:
   { age: number; gender?: string; seed?: string; full?: boolean; className?: string }) {
   let h = 0; for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) >>> 0;
   const skins = [["#FFE3C2", "#F2C49B"], ["#F7CFA5", "#E0A878"], ["#E8B088", "#C98A5E"], ["#D69A6B", "#B57A4E"]];
@@ -497,8 +499,7 @@ export function ClayAvatar({ age, gender, seed = "", full = false, className = "
   );
   return (
     <svg viewBox={full ? "0 0 120 146" : "8 0 104 104"}
-      className={className} role="img" aria-hidden
-      style={{ filter: "drop-shadow(0 5px 6px rgba(108,92,74,.28))" }}>
+      className={className} role="img" aria-hidden>
       <defs>
         <radialGradient id={`sk${uid}`} cx="38%" cy="30%" r="80%">
           <stop offset="0%" stopColor={skinHi} /><stop offset="100%" stopColor={skinLo} />
@@ -625,9 +626,9 @@ export function ClayAvatar({ age, gender, seed = "", full = false, className = "
       </g>
     </svg>
   );
-}
+});
 
-export function SegmentedBar({ value, color }: { value: number; color: string }) {
+export const SegmentedBar = memo(function SegmentedBar({ value, color }: { value: number; color: string }) {
   const v = Math.max(0, Math.min(100, value));
   return (
     <div className="h-[15px] min-w-0 overflow-hidden rounded-full"
@@ -635,11 +636,11 @@ export function SegmentedBar({ value, color }: { value: number; color: string })
       <div className="h-full rounded-full" style={{
         width: v + "%",
         background: `repeating-linear-gradient(90deg, ${color} 0 9px, #F1EBE0 9px 12px)`,
-        transition: "width .45s cubic-bezier(.34,1.56,.64,1)",
+        transition: "width .35s cubic-bezier(.34,1.56,.64,1)",
       }} />
     </div>
   );
-}
+});
 
 export function ClayToast({ toast }: { toast: { icon: string; text: string } | null }) {
   if (!toast) return null;

@@ -1914,14 +1914,19 @@ export function tickStorylineMonth(g: any): {
 } {
   try {
     if (!g || g.dead) return { triggered: 0, progressed: 0, secretsRevealed: 0, npcAutonomous: 0, skipped: true };
+    const age = Math.max(0, Math.floor(Number(g.age) || 0));
+    const month = Math.max(0, Math.min(11, Math.floor(Number(g.month ?? g.birthMonth ?? 0)) || 0));
+    const tickId = tickIdFor(age, month);
+    const rawSl = g.storyline;
+    if (rawSl && typeof rawSl === "object") {
+      if (!rawSl.generated || rawSl.lastMonthlyTick === tickId) {
+        return { triggered: 0, progressed: 0, secretsRevealed: 0, npcAutonomous: 0, skipped: true };
+      }
+    }
     const state = ensureStorylineState(g);
     if (!state || !state.generated) {
       return { triggered: 0, progressed: 0, secretsRevealed: 0, npcAutonomous: 0, skipped: true };
     }
-
-    const age = Math.max(0, Math.floor(Number(g.age) || 0));
-    const month = Math.max(0, Math.min(11, Math.floor(Number(g.month ?? g.birthMonth ?? 0)) || 0));
-    const tickId = tickIdFor(age, month);
     if (state.lastMonthlyTick === tickId || state.processedMonthlyTicks.includes(tickId)) {
       return { triggered: 0, progressed: 0, secretsRevealed: 0, npcAutonomous: 0, skipped: true };
     }

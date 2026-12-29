@@ -29,8 +29,8 @@ body{
 .font-clay,h1,h2,h3,button{font-family:'Fredoka','Quicksand',system-ui,sans-serif}
 .mono{font-family:'Quicksand',system-ui,sans-serif;font-weight:700}
 button{-webkit-tap-highlight-color:transparent;min-height:44px;touch-action:manipulation;
-  transition:transform .09s cubic-bezier(.34,1.56,.64,1),box-shadow .09s ease,filter .12s ease}
-button:hover{filter:brightness(1.02)}
+  transition:transform .09s cubic-bezier(.34,1.56,.64,1),box-shadow .09s ease}
+@media (hover:hover){button:hover{filter:brightness(1.02)}}
 button:active{transform:translateY(3px) scale(.97)}
 button[aria-label]{min-width:44px}
 .fixed.inset-0[aria-hidden="true"]{pointer-events:none!important}
@@ -41,7 +41,7 @@ input,select{min-height:44px;font-family:inherit;border-radius:16px!important;ba
 .text-\[9px\],.text-\[10px\],.text-\[11px\]{font-size:12px}
 /* Modal clay — sapuan semua panel/modal/sheet lama */
 .fixed.inset-0:not([aria-hidden="true"]){
-  background:rgba(74,63,53,.46)!important;backdrop-filter:blur(4px)}
+  background:rgba(74,63,53,.50)!important;backdrop-filter:blur(2px)}
 .fixed.inset-0.z-40{z-index:70}
 .fixed.inset-0 .rounded-3xl.bg-white,.fixed.inset-0 .pop.rounded-3xl{
   background:linear-gradient(180deg,#FFFDF8,#FAF6F0)!important;
@@ -76,8 +76,9 @@ input,select{min-height:44px;font-family:inherit;border-radius:16px!important;ba
    tersepit di celah antara kad profil dan kad log. Kad log mesti
    solid sampai ke tepi atasnya; teks terpotong bersih di border. */
 .log-scroll{padding-left:max(1rem,env(safe-area-inset-left,0px));padding-right:max(1rem,env(safe-area-inset-right,0px));
-  overflow-x:clip;overscroll-behavior:contain}
-.game-log{overflow:hidden}
+  overflow-x:clip;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+.game-log{overflow:hidden;contain:layout style}
+.story-log-age-section{content-visibility:auto;contain-intrinsic-size:0 112px}
 .bleed-x{margin-left:calc(-1 * max(1rem,env(safe-area-inset-left,0px)));margin-right:calc(-1 * max(1rem,env(safe-area-inset-right,0px)));
   padding-left:max(1.25rem,env(safe-area-inset-left,0px));padding-right:max(1.25rem,env(safe-area-inset-right,0px))}
 .fixed.inset-0.overflow-y-auto{
@@ -110,8 +111,8 @@ input,select{min-height:44px;font-family:inherit;border-radius:16px!important;ba
 .clay-ticket-card::after{right:-8px;border-right-color:transparent;border-top-color:transparent;transform:translateY(-50%) rotate(45deg)}
 .clay-dock{background:rgba(255,253,249,.97)!important;border-radius:30px;border:2px solid #fff;
   box-shadow:0 12px 28px -8px rgba(96,80,62,.18),0 5px 0 #E2D9C8,inset 0 2px 5px rgba(255,255,255,.95)}
-.clay-btn{transition:transform .09s cubic-bezier(.34,1.56,.64,1),box-shadow .09s ease,filter .12s ease;cursor:pointer}
-.clay-btn:hover{filter:brightness(1.02)}
+.clay-btn{transition:transform .09s cubic-bezier(.34,1.56,.64,1),box-shadow .09s ease;cursor:pointer}
+@media (hover:hover){.clay-btn:hover{filter:brightness(1.02)}}
 .clay-btn:active{transform:translateY(3px) scale(.97)}
 .clay-sage{background:linear-gradient(180deg,#98C6AD,#86B69C)!important;color:#fff!important;border:2px solid #B5DAC5!important;border-bottom:5px solid #5E9276!important}
 .clay-peach{background:linear-gradient(180deg,#F9B1AA,#F4978E)!important;color:#fff!important;border:2px solid #FBC8C3!important;border-bottom:5px solid #D97268!important}
@@ -205,4 +206,19 @@ img,svg,video,canvas{max-width:100%}
     grid-template-columns:76px 16px minmax(0,1fr) minmax(54px,auto)!important;gap:6px}
   .game-actions,.game-nav{margin-left:10px;margin-right:10px}
   .game-actions{padding-left:0;padding-right:0}
+}
+
+@keyframes storySceneIn{
+  from{opacity:0;transform:translateY(10px) scale(.97)}
+  to{opacity:1;transform:translateY(0) scale(1)}
+}
+.story-scene-enter{
+  animation:storySceneIn .22s cubic-bezier(.16,1,.3,1) both;
+}
+.story-message-major{
+  background:linear-gradient(180deg,#FFFFFF,#FFFDF8);
+  box-shadow:0 3px 0 #DFD3BE,0 10px 20px -12px rgba(108,92,74,.32),inset 0 2px 4px rgba(255,255,255,.95);
+}
+@media (prefers-reduced-motion:reduce){
+  .story-scene-enter{animation:none;transform:none}
 }
