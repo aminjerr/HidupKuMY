@@ -194,35 +194,6 @@ function BrandMark({className}:{className:string}) {
 function BrandWordmark({className}:{className:string}) {
   return <ClayLogo className={className}/>;
 }
-function StatusBadge({audioOn, version}:{audioOn:boolean; version:string}) {
-  const formatTime = () => {
-    try {
-      return new Date().toLocaleTimeString("ms-MY",{hour:"2-digit",minute:"2-digit"});
-    } catch {
-      return "";
-    }
-  };
-  const [clockText, setClockText] = useState(formatTime);
-  useEffect(()=>{
-    const update = () => setClockText(formatTime());
-    update();
-    const id = setInterval(update, 30000);
-    return () => clearInterval(id);
-  },[]);
-  return (
-    <div aria-hidden className="pointer-events-none flex shrink-0 justify-center px-3 pb-1 pt-2 lg:fixed lg:right-5 lg:top-5 lg:z-[60] lg:p-0">
-      <div className="inline-flex max-w-full items-center gap-2 rounded-full bg-white/90 px-4 py-1.5 shadow-lg lg:py-2">
-        <span
-          className={`${audioOn?"pulse-dot ":""}h-2.5 w-2.5 shrink-0 rounded-full`}
-          style={{background: audioOn ? "#86B69C" : "#B8AC9B"}}
-        />
-        <span className="font-clay truncate text-[11px] font-bold tracking-wider" style={{color:"#4A3F35"}}>
-          HIDUPKUMY v{version} • {audioOn ? "AUDIO" : "SENYAP"}{clockText ? ` · ${clockText}` : ""}
-        </span>
-      </div>
-    </div>
-  );
-}
 /* 3.4.29: logo tabung simpanan — silinder tin/buluh dengan lubang
    slot syiling di atas dan sekeping syiling emas, gaya bersih ikut
    warna UI (ungu + emas, kontra dengan UMUR hijau). Diguna dalam kad Aset dan ikon
@@ -17264,7 +17235,6 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
   const [oldSave, setOldSave] = useState(false);
   const [showMemory, setShowMemory] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
-  const [confirmClose, setConfirmClose] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [sfxOn, setSfxOn] = useState(true);
   const [bgmOn, setBgmOn] = useState(false);
@@ -17678,21 +17648,40 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
     return done;
   };
 
-  /* 3.4.10 Tutup Game: hanya jalan selepas pengesahan "Ya, Tutup"
-     dalam question box. Simpan hidup semasa dahulu (laluan autosave
-     yang sama — pendingSaveRef/savingRef dikongsi supaya tiada dua
-     tulis serentak), tutup menu/panel, kemudian kembali ke welcome.
-     State permainan tidak diubah langsung, jadi Sambung Hidup di
-     welcome meneruskan tepat di tempat ditinggalkan, termasuk
-     popup yang sedang menunggu. Save tidak dipadam. */
+  /* Tutup Game: terus hentikan audio, simpan hidup semasa, dan cuba
+     keluar app. Jika pelayar/OS telefon (contoh iOS Safari) menyekat
+     penutupan automatik melalui skrip, kembali ke skrin utama dengan
+     nota ringkas supaya pemain boleh swipe keluar dengan selamat. */
   const closeGame = async () => {
-    setConfirmClose(false); setMenuOpen(false); setPanel(null);
+    setMenuOpen(false); setPanel(null);
+    setBgmOn(false);
+    ClayAudio.setBgm(false);
+    ClayAudio.pauseForBackground();
     if (game && !(deadSaveLoadedRef.current && game.dead)
         && game!==loadedGameRef.current) {
       try { await enqueueSave(game); }
       catch { /* nota gagal sudah ditunjuk; tutup tetap jalan */ }
     }
-    setScreen("welcome");
+    let attemptedExternalExit = false;
+    try {
+      if (typeof window !== "undefined" && window.self === window.top) {
+        attemptedExternalExit = true;
+        window.close();
+      }
+    } catch { /* sesetengah pelayar sekat window.close */ }
+    if (typeof window !== "undefined" && attemptedExternalExit) {
+      window.setTimeout(() => {
+        try {
+          if (typeof document !== "undefined" && !document.hidden) {
+            setScreen("welcome");
+            setClayToast({ icon: "💾", text: "Hidup disimpan. Swipe keluar jika app tidak tertutup sendiri." });
+          }
+        } catch {}
+      }, 250);
+    } else {
+      setScreen("welcome");
+      setClayToast({ icon: "💾", text: "Hidup disimpan." });
+    }
   };
 
   /* Draft 2.2.1 boot: fetch save dengan timeout race 2.5 saat,
@@ -17882,7 +17871,7 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
             interactionLockRef.current = false;
             setPanel(null); setMenuOpen(false); setProfileTarget(null);
             setShowMemory(false); setPendingCardHidden(false);
-            setConfirmClose(false); setConfirmReset(false);
+            setConfirmReset(false);
             setGame(loaded);
             setCorruptSave(false); setOldSave(false); setSaveSlow(false);
             setSaveStatus("tersimpan");
@@ -18548,7 +18537,6 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
           </>)}
         </div>
       )}
-      <StatusBadge audioOn={sfxOn || bgmOn} version={APP_VERSION}/>
       <div className={`clay-phone ${full?"":"clay-phone-scroll"} mx-auto min-h-0 w-full flex-1 ${full?"overflow-hidden":"overflow-y-auto"}`}
         style={full
           ? {}
@@ -20036,38 +20024,6 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
         </div>
       )}
 
-      {/* 3.4.10: question box pengesahan Tutup Game — menu kekal
-          terbuka di belakang, jadi Batal tutup kad ini sahaja dan
-          kembali ke menu seperti sebelum tekan Tutup Game, tanpa
-          sebarang perubahan state permainan. Ya, Tutup bukan gaya
-          merah bahaya sebab tiada apa-apa dipadam. */}
-      {confirmClose && (
-        <div className="fadein fixed inset-0 z-[80] overflow-y-auto px-4 pb-8 pt-[max(1rem,var(--safe-area-inset-top))]"
-          style={{background:"rgba(10,22,40,0.72)",backdropFilter:"blur(3px)"}}>
-          <div className="flex min-h-full items-center justify-center">
-            <div role="dialog" aria-modal="true" aria-labelledby="tajuk-tutup-game"
-              className="pop w-full max-w-[420px] rounded-3xl bg-white p-5 shadow-2xl">
-              <h2 id="tajuk-tutup-game" className="text-lg font-extrabold">Tutup game?</h2>
-              <p className="mt-2 text-sm leading-relaxed">
-                Hidup kau tersimpan. Kau boleh sambung main bila-bila masa.
-              </p>
-              <div className="mt-4 flex flex-col gap-2 sm:flex-row">
-                <button autoFocus onClick={()=>setConfirmClose(false)}
-                  className="min-h-[44px] flex-1 rounded-2xl px-4 py-3.5 text-[15px] font-extrabold active:scale-[0.98]"
-                  style={{background:"#fff",border:"1.5px solid var(--line)",color:"var(--navy)"}}>
-                  Batal
-                </button>
-                <button onClick={closeGame}
-                  className="min-h-[44px] flex-1 rounded-2xl px-4 py-3.5 text-[15px] font-extrabold text-white shadow-md active:scale-[0.98]"
-                  style={{background:"var(--navy)"}}>
-                  Ya, Tutup
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Menu & Sound Lab clay */}
       {menuOpen && (
       <div className="fadein fixed inset-0 z-40 overflow-y-auto px-4 pb-8 pt-[max(1rem,var(--safe-area-inset-top))]" style={{background:"rgba(74,63,53,0.46)",backdropFilter:"blur(4px)"}}>
@@ -20152,7 +20108,7 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
               <Plus size={18}/> Pasang App
             </button>
             )}
-            <button onClick={()=>setConfirmClose(true)}
+            <button onClick={()=>{ void closeGame(); }}
               className="clay-btn clay-peach flex min-h-[44px] w-full items-center gap-2 rounded-[20px] p-3.5 text-left text-[15px] font-bold">
               <Power size={18}/> Tutup Game
             </button>

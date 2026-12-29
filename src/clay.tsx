@@ -2,12 +2,81 @@
 class ClayAudioEngine {
   sfxOn = true;
   bgmOn = false;
+  private bgmPaused = false;
+  private lifecycleBound = false;
   private ctx: AudioContext | null = null;
   private bgmTimer: number | null = null;
   private bgmStep = 0;
   handledAt = 0;
+  private readonly bgmMelody = [523.25,0,659.25,587.33,523.25,0,440.0,493.88,523.25,0,659.25,783.99,659.25,0,587.33,0];
+  constructor() {
+    this.bindLifecycle();
+  }
+  private isHidden(): boolean {
+    try {
+      return typeof document !== "undefined" && (document.hidden || document.visibilityState === "hidden");
+    } catch {
+      return false;
+    }
+  }
+  private bindLifecycle() {
+    if (this.lifecycleBound || typeof window === "undefined" || typeof document === "undefined") return;
+    this.lifecycleBound = true;
+    const onVisibility = () => {
+      if (this.isHidden()) this.pauseForBackground();
+      else this.resumeFromBackground();
+    };
+    const onPause = () => this.pauseForBackground();
+    const onResume = () => this.resumeFromBackground();
+    try {
+      document.addEventListener("visibilitychange", onVisibility);
+      document.addEventListener("freeze", onPause as EventListener);
+      document.addEventListener("resume", onResume as EventListener);
+      window.addEventListener("pagehide", onPause);
+      window.addEventListener("pageshow", onResume);
+      window.addEventListener("beforeunload", onPause);
+    } catch { /* senyap */ }
+  }
+  private stopBgmTimer() {
+    if (this.bgmTimer !== null) {
+      window.clearInterval(this.bgmTimer);
+      this.bgmTimer = null;
+    }
+  }
+  private startBgmTimer() {
+    this.stopBgmTimer();
+    if (!this.bgmOn || this.bgmPaused || this.isHidden()) return;
+    const tick = () => {
+      if (!this.bgmOn || this.bgmPaused || this.isHidden()) {
+        this.stopBgmTimer();
+        return;
+      }
+      this.bgmNote(this.bgmMelody[this.bgmStep % this.bgmMelody.length]);
+      this.bgmStep++;
+    };
+    tick();
+    this.bgmTimer = window.setInterval(tick, Math.round(60000 / 76 / 2));
+  }
+  pauseForBackground() {
+    this.bgmPaused = true;
+    this.stopBgmTimer();
+    try {
+      if (this.ctx && this.ctx.state === "running") {
+        this.ctx.suspend().catch(() => {});
+      }
+    } catch {}
+  }
+  resumeFromBackground() {
+    if (this.isHidden()) return;
+    this.bgmPaused = false;
+    if (!this.bgmOn) return;
+    this.ensureContext();
+    this.startBgmTimer();
+  }
   markHandled() { this.handledAt = Date.now(); }
-  unlock() {
+  private ensureContext() {
+    this.bindLifecycle();
+    if (this.isHidden()) return;
     try {
       if (!this.ctx) {
         const AC = window.AudioContext || (window as any).webkitAudioContext;
@@ -17,8 +86,14 @@ class ClayAudioEngine {
       if (this.ctx.state === "suspended") this.ctx.resume().catch(() => {});
     } catch { /* audio tidak sesekali sekat permainan */ }
   }
+  unlock() {
+    this.ensureContext();
+    if (this.bgmOn && !this.bgmPaused && !this.isHidden() && this.bgmTimer === null) {
+      this.startBgmTimer();
+    }
+  }
   private ready(): AudioContext | null {
-    if (!this.sfxOn) return null;
+    if (!this.sfxOn || this.isHidden()) return null;
     this.unlock();
     return this.ctx;
   }
@@ -120,7 +195,7 @@ class ClayAudioEngine {
     } catch {}
   }
   private bgmNote(freq: number) {
-    if (!this.ctx || !freq) return;
+    if (!this.bgmOn || this.bgmPaused || this.isHidden() || !this.ctx || !freq || this.ctx.state !== "running") return;
     try {
       const ctx = this.ctx, t = ctx.currentTime;
       const filter = ctx.createBiquadFilter();
@@ -137,13 +212,11 @@ class ClayAudioEngine {
   }
   setBgm(on: boolean) {
     this.bgmOn = on;
-    if (this.bgmTimer !== null) { window.clearInterval(this.bgmTimer); this.bgmTimer = null; }
+    this.bgmPaused = false;
+    this.stopBgmTimer();
     if (!on) return;
-    this.unlock();
-    const melody = [523.25,0,659.25,587.33,523.25,0,440.0,493.88,523.25,0,659.25,783.99,659.25,0,587.33,0];
-    const tick = () => { this.bgmNote(melody[this.bgmStep % melody.length]); this.bgmStep++; };
-    tick();
-    this.bgmTimer = window.setInterval(tick, Math.round(60000 / 76 / 2));
+    this.ensureContext();
+    this.startBgmTimer();
   }
 }
 export const ClayAudio = new ClayAudioEngine();
