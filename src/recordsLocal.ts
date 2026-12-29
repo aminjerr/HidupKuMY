@@ -10,10 +10,29 @@ type Idem = Record<string, string>;
 const STORE_KEY = "hidupku-my:records:v1";
 const IDEM_KEY = "hidupku-my:records-idempotency:v1";
 
-function readJson<T>(key: string, fallback: T): T {
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function isPlainObject(value: unknown): value is Record<string, any> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function assertSafeKey(value: unknown, label: string): string {
+  if (value === undefined || value === null || value === "") {
+    throw new Error(`Invalid ${label}`);
+  }
+  const key = String(value);
+  if (FORBIDDEN_KEYS.has(key)) {
+    throw new Error(`Forbidden ${label}`);
+  }
+  return key;
+}
+
+function readJson<T extends Record<string, any>>(key: string, fallback: T): T {
   try {
     const raw = localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : fallback;
+    if (!raw) return fallback;
+    const parsed: unknown = JSON.parse(raw);
+    return isPlainObject(parsed) ? (parsed as T) : fallback;
   } catch {
     return fallback;
   }
@@ -31,18 +50,26 @@ function saveStore(store: Store) {
   writeJson(STORE_KEY, store);
 }
 
-function collectionOf(store: Store, name: string) {
-  if (!store[name]) store[name] = {};
-  return store[name];
+function collectionOf(store: Store, name: string): Record<string, Rec> {
+  const safeName = assertSafeKey(name, "collection");
+  if (!Object.hasOwn(store, safeName) || !isPlainObject(store[safeName])) {
+    store[safeName] = {};
+  }
+  return store[safeName];
 }
 
 export async function localRecordsApi(action: string, args: any): Promise<any> {
   const store = loadStore();
-  const collection = String(args?.collection || "items");
+  const collection = assertSafeKey(
+    args?.collection === undefined ? "items" : args.collection,
+    "collection"
+  );
   const col = collectionOf(store, collection);
 
   if (action === "records.get") {
-    return col[String(args.id)] ?? null;
+    if (args?.id === undefined || args?.id === null || args?.id === "") return null;
+    const id = assertSafeKey(args.id, "id");
+    return Object.hasOwn(col, id) ? col[id] : null;
   }
 
   if (action === "records.list") {
@@ -60,16 +87,17 @@ export async function localRecordsApi(action: string, args: any): Promise<any> {
   }
 
   if (action === "records.put") {
-    const rec: Rec = { id: String(args.id), value: args.value };
-    col[rec.id] = rec;
+    const id = assertSafeKey(args?.id, "id");
+    const rec: Rec = { id, value: args?.value };
+    col[id] = rec;
     saveStore(store);
     return rec;
   }
 
   if (action === "records.replace") {
-    const id = String(args.id);
-    if (!col[id]) throw new Error("record not found");
-    const rec: Rec = { id, value: args.value };
+    const id = assertSafeKey(args?.id, "id");
+    if (!Object.hasOwn(col, id)) throw new Error("record not found");
+    const rec: Rec = { id, value: args?.value };
     col[id] = rec;
     saveStore(store);
     return rec;
@@ -79,17 +107,22 @@ export async function localRecordsApi(action: string, args: any): Promise<any> {
     const idem = readJson<Idem>(IDEM_KEY, {});
     const key = args?.idempotency_key ? String(args.idempotency_key) : "";
     const idemId = key ? `${collection}:${key}` : "";
-    if (idemId && idem[idemId] && col[idem[idemId]]) {
+    if (
+      idemId &&
+      !FORBIDDEN_KEYS.has(idemId) &&
+      Object.hasOwn(idem, idemId) &&
+      Object.hasOwn(col, idem[idemId])
+    ) {
       return col[idem[idemId]];
     }
     const id =
       typeof crypto !== "undefined" && "randomUUID" in crypto
         ? crypto.randomUUID()
         : `rec-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    const rec: Rec = { id, value: args.value };
+    const rec: Rec = { id, value: args?.value };
     col[id] = rec;
     saveStore(store);
-    if (idemId) {
+    if (idemId && !FORBIDDEN_KEYS.has(idemId)) {
       idem[idemId] = id;
       writeJson(IDEM_KEY, idem);
     }
@@ -97,8 +130,8 @@ export async function localRecordsApi(action: string, args: any): Promise<any> {
   }
 
   if (action === "records.delete") {
-    const id = String(args.id);
-    const existed = Boolean(col[id]);
+    const id = assertSafeKey(args?.id, "id");
+    const existed = Object.hasOwn(col, id);
     delete col[id];
     saveStore(store);
     return { deleted: existed };

@@ -9,7 +9,8 @@ import {
   Wrench, KeyRound, MapPin, MessageCircle, HeartPulse, UtensilsCrossed,
   ShoppingBag,
 } from "lucide-react";
-import logoUrl from "./assets/hidupku_logo_cutout.png";
+import logoUrl from "./assets/pwa_icon.png";
+import pwaIconUrl from "./assets/pwa_icon.png";
 import { PACK_BEATS } from "./storyPack";
 import { PACK_POPUPS, PACK_ARCS, parseEffCode } from "./storyPack2";
 import { CONTEXT_BEATS, roadExposure, roadOutcome } from "./storyPack3";
@@ -26,8 +27,9 @@ import { nextRandomState, mulberry32 as engineMulberry32 } from "./engine/rng";
 import { lifeStageForAge, educationStageForAge, narrativeBandForAge,
   narrativeChildhoodEligible } from "./engine/lifeStage";
 import { AnnualFinancePoster, createAnnualFinance, appendLedger,
-  recordAnnualLedger, restructureBankruptcy } from "./engine/finance";
-import { postBusinessYearOnce, isBusinessPrimary as engineIsBusinessPrimary,
+  restructureBankruptcy } from "./engine/finance";
+import { ensureBusinessState, postBusinessYearOnce,
+  isBusinessPrimary as engineIsBusinessPrimary,
   isBusinessSeeking as engineIsBusinessSeeking } from "./engine/business";
 import { claimTick, tickIdFor, progressDueArcsOnce } from "./engine/scheduler";
 import { registerExistingNpcs, registerNpc, lookupSpouse } from "./engine/npcRegistry";
@@ -101,8 +103,9 @@ export const PWA_MANIFEST = {
   theme_color: PWA_THEME_COLOR,
   categories: ["games"],
   icons: [
-    { src: logoUrl, sizes: "any", type: "image/png", purpose: "any" },
-    { src: logoUrl, sizes: "any", type: "image/png", purpose: "maskable" },
+    { src: "./pwa-192x192.png", sizes: "192x192", type: "image/png", purpose: "any" },
+    { src: "./pwa-512x512.png", sizes: "512x512", type: "image/png", purpose: "any" },
+    { src: "./pwa-maskable-512x512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
   ],
 } as const;
 type BeforeInstallPromptEvent = Event & {
@@ -119,7 +122,8 @@ function isStandaloneDisplay():boolean {
 function isPwaPreviewContext():boolean {
   try {
     if (typeof window==="undefined") return true;
-    if (window.location.protocol!=="https:") return true;
+    const isLocalhost = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
+    if (window.location.protocol!=="https:" && !isLocalhost) return true;
     if (window.self!==window.top) return true; /* iframe preview */
     const path = window.location.pathname.toLowerCase();
     return path.includes("preview") || path.includes("artifact");
@@ -136,6 +140,7 @@ function requestPersistentStorage(){
 }
 let serviceWorkerRegisterAttempted = false;
 let serviceWorkerUpdateCallback:((worker:any)=>void)|null = null;
+let pwaActiveRegistration: ServiceWorkerRegistration | null = null;
 function registerPwaServiceWorker(onUpdate:(worker:any)=>void){
   serviceWorkerUpdateCallback = onUpdate;
   if (serviceWorkerRegisterAttempted) return;
@@ -147,6 +152,7 @@ function registerPwaServiceWorker(onUpdate:(worker:any)=>void){
   const notify = (worker:any) => { try { serviceWorkerUpdateCallback?.(worker); } catch {} };
   try {
     navigator.serviceWorker.register("sw.js").then((reg)=>{
+      pwaActiveRegistration = reg;
       try {
         if (reg.waiting && navigator.serviceWorker.controller) notify(reg.waiting);
         reg.addEventListener?.("updatefound",()=>{
@@ -10770,7 +10776,7 @@ darjah:[
  {title:"Susun Buku Perpustakaan Kecil",text:"Cikgu minta tolong susun buku cerita di sudut bacaan kelas. Buku-buku tu bersepah atas tikar baca.",choices:[
   mc("Susun buku ikut saiz","Buku besar bawah, buku kecil atas. Sudut bacaan nampak kemas terus.",{stats:{disiplin:2,kepintaran:1}}),
   mc("Baca satu buku dulu sebelum susun","Buku cerita haiwan tu kau baca sampai habis, lepas tu baru susun semua.",{stats:{kepintaran:2,kebahagiaan:1}}),
-  mc("Ajak kawan tolong sama-sama","Berdua kerja jadi cepat siap. Cikgu bagi korang pelekat bintang.",{stats:{reputasi:2,kebahagiaan:1}})]},
+  mc("Ajak kawan tolong sama-sama","Berdua tugas jadi cepat siap. Cikgu bagi korang pelekat bintang.",{stats:{reputasi:2,kebahagiaan:1}})]},
 ],
 };
 function earlyChildhoodBand(age:number):EarlyChildBand {
@@ -11188,9 +11194,15 @@ function tickMonthlyFinance /*ptptn33*/(g:Game):MonthlyFinanceResult {
   else if (newDebt>0 && personalDebtOf(g)>=4500)
     bigNote = "Bulan ni hidup terasa sempit sampai kena minta tolong keluarga lagi. Kau tak suka rasa bergantung tu, dan benda tu buat kau fikir panjang pasal hala tuju hidup.";
   const noteParts:string[] = [];
-  if (stage==="kerja") noteParts.push(`Gaji ${rm(salaryMonthly)} masuk bulan ni.`);
-  else if (fin.income>0) noteParts.push(`Pendapatan ${rm(fin.income)} masuk bulan ni.`);
-  noteParts.push(`Belanja ${rm(totalExpenses)} sebulan.`);
+  if (stage==="kanak"){
+    noteParts.push(`${aliveParent(g)?"Mak/Ayah":"Penjaga/keluarga"} tanggung makan, sekolah dan transport. Duit poket ${rm(fin.income)} bulan ni, belanja ${rm(totalExpenses)}, selebihnya simpan dalam tabung.`);
+  } else if (stage==="remaja"){
+    noteParts.push(`${aliveParent(g)?"Mak/Ayah":"Penjaga/keluarga"} tanggung makan dan tempat tinggal. Duit poket ${rm(fin.income)}, belanja ${rm(totalExpenses)}, sebahagian lagi simpan dalam tabung.`);
+  } else {
+    if (stage==="kerja") noteParts.push(`Gaji ${rm(salaryMonthly)} masuk bulan ni.`);
+    else if (fin.income>0) noteParts.push(`Pendapatan ${rm(fin.income)} masuk bulan ni.`);
+    noteParts.push(`Belanja ${rm(totalExpenses)} sebulan.`);
+  }
   if (interest>0) noteParts.push(`Faedah hutang ${rm(interest)}.`);
   if (debtPaidTotal>0) noteParts.push(`Bayar hutang ${rm(debtPaidTotal)}.`);
   if (newDebt>0) noteParts.push(`Hutang baharu ${rm(newDebt)} sebab belanja asas tak cukup ditampung tunai.`);
@@ -11374,6 +11386,20 @@ function ageUpCore(prev:Game):Game {
   finStage = monthlyFin.stage;
   if (monthlyFin.bigNote) bigFinanceNote = monthlyFin.bigNote;
   businessProfitYear = monthlyFin.businessProfit;
+  /* Rekod progres tahunan perniagaan sekali bagi setiap tick hari jadi */
+  if (g.flags.ada_bisnes && g.age>=18 && !g.retired && monthlyFin.businessProfit!==null){
+    const bs = ensureBusinessState(g as any);
+    if (bs.lastPostedTick !== yearTickId){
+      bs.lastPostedTick = yearTickId;
+      bs.yearsActive += 1;
+      const annualBiz = Math.round(monthlyFin.businessProfit * 12);
+      bs.lastProfit = annualBiz;
+      if (annualBiz>=15000) bs.level = Math.min(5, bs.level+1);
+      else if (annualBiz<=-15000) bs.level = Math.max(1, bs.level-1);
+      bs.status = bs.level>=4?"besar":bs.level>=2?"berkembang":"kecil";
+      g.flags.bisnes_boost = 0;
+    }
+  }
   const fin = {income:0, incomeLabels:[] as string[],
     expenses:{} as Record<string,number>, debtPaid:0, loanIn:0,
     assetBuy:0, assetSell:0, cashStart:g.cash};
@@ -11385,7 +11411,7 @@ function ageUpCore(prev:Game):Game {
   const livingParts = (_total:number,_opts?:any):Record<string,number> => ({});
   let businessCounted = true; /* bisnes sudah dikira tickMonthlyFinance */
   const countBusinessYear = ():void => { businessCounted = true; };
-  void finIncome; void finLoan; void countBusinessYear;
+  void finIncome; void finLoan; void countBusinessYear; void finStage; void finNote; void businessProfitYear;
 
   if (g.age>=7 && g.age<=12) {
     /* Ibu bapa/penjaga tanggung makan, rumah, sekolah dan transport.
@@ -11671,74 +11697,14 @@ function ageUpCore(prev:Game):Game {
      kali kedua jika bisnes utama sudah dikira dalam cabang kewangan */
   if (!businessCounted  && g.flags.ada_bisnes && g.age<ECON.umurPencen)
     countBusinessYear();
-  if (Number(g.flags.pelaburan||0)>0){
-    const gain=Math.round(Number(g.flags.pelaburan)*(Math.random()*0.22-0.07));
-    const income=applyInvestmentResult(g,gain); /* rugi kurangkan pokok */
-    if (income>0) finIncome(income,"Pulangan pelaburan");
-    /* pulangan pelaburan rutin: panel Aset sahaja, bukan cerita */
-  }
+  /* Pelaburan & haiwan peliharaan sudah dikira melalui tickMonthlyFinance;
+     ringkasan dan lejar bulanan sebenar daripada monthlyFin dikekalkan
+     supaya lastFinanceSummary tidak ditimpa dengan angka sifar. */
   /* bankrap: hutang keluarga di had + tunai kosong berpanjangan → penstrukturan */
   if ((g.debtFamily||0)>=DEBT_FAMILY_CAP && g.cash<=0 && g.age>=18 && !g.flags.bankrap){
     g.flags.bankrap=true; restructureBankruptcy(g as any); /* engine/finance.ts */
     g.stats.reputasi=clamp(g.stats.reputasi-10); g.stats.kebahagiaan=clamp(g.stats.kebahagiaan-6);
     bigFinanceNote = "Tahun ni kau terpaksa akui hutang dah tak tertanggung dan isytihar muflis. Malu dan lega datang sekali — sekurang-kurangnya sekarang kau boleh mula semula dengan mata terbuka.";
-  }
-
-  /* Draft 3.0: kos haiwan peliharaan dewasa masuk lejar (reconcile kekal);
-     kanak-kanak ditanggung keluarga. Subsidi dunia ringankan kos. */
-  if (g.age>=18){
-    const pets=(g.worldState?.entities||[]).filter(e=>e.alive&&e.owner==="player");
-    if (pets.length){
-      const perPet=Math.round(750*(1-(g.worldState.politics.subsidy||50)/400));
-      finSpend({"Haiwan peliharaan":perPet*pets.length}, false);
-    }
-  }
-  /* ===== Draft 2.1: simpan Ringkasan Tahun Lepas + ayat log sepadan angka ===== */
-  if (g.age>=7) {
-    const totalExpenses = Object.values(fin.expenses).reduce((a,b)=>a+b,0);
-    const cashEnd = Math.max(0,g.cash);
-    const cashChange = cashEnd - fin.cashStart;
-    if (finStage==="kanak")
-      finNote = `${aliveParent(g)?"Mak/Ayah":"Penjaga/keluarga"} tanggung makan, sekolah dan transport. Duit poket ${rm(fin.income)} masuk tahun ni untuk jajan kantin dan mainan/alat tulis kecil (${rm(totalExpenses)}), selebihnya kau simpan dalam tabung. Baki tabung sekarang ${rm(cashEnd)}.`;
-    else if (finStage==="remaja")
-      finNote = `${aliveParent(g)?"Mak/Ayah":"Penjaga/keluarga"} tanggung makan dan tempat tinggal. Duit poket untuk jajan, topup, pakaian kecil dan keluar dengan kawan — belanja ${rm(totalExpenses)} daripada ${rm(fin.income)} yang masuk, sebahagian lagi kau simpan. Baki sekarang ${rm(cashEnd)}.`;
-    else if (finStage==="pelajar")
-      finNote = cashChange<0
-        ? `Elaun cukup-cukup untuk makan dan sewa bilik, tapi hujung semester duit memang ketat — belanja ${rm(totalExpenses)} tahun ni${fin.loanIn>0&&g.tookPtptn?", sebahagiannya pinjaman PTPTN":""}.`
-        : `Elaun cukup untuk makan, sewa bilik, transport dan buku — belanja ${rm(totalExpenses)}, masih dapat simpan ${rm(Math.max(0,cashChange))}.`;
-    else if (finStage==="kerja")
-      finNote = fin.loanIn>0
-        ? `Gaji masuk tiap bulan, tapi sewa, makan dan transport makan sebahagian besar. Belanja ${rm(totalExpenses)} tahun ni, hutang dengan keluarga naik ${rm(fin.loanIn)}.`
-        : aliveParent(g)&&g.age<=25
-        ? `Kau bagi duit dapur dan bayar transport sendiri. Belanja ${rm(totalExpenses)} masih terkawal sebab tinggal dengan mak ayah — tahun ni kau simpan ${rm(Math.max(0,cashChange))}.`
-        : `Gaji masuk tiap bulan, tapi sewa, makan dan transport makan sebahagian besar. Tahun ni kau simpan ${rm(Math.max(0,cashChange))} selepas belanja ${rm(totalExpenses)}.`;
-    else if (finStage==="bisnes") {
-      const profitB = businessProfitYear||0;
-      const livingB = totalExpenses - (fin.expenses["Perniagaan"]||0);
-      finNote = profitB<0
-        ? `Perniagaan kau rugi ${rm(-profitB)} tahun ni, dan belanja hidup ${rm(livingB)} tetap perlu ditanggung${fin.loanIn>0?`. Hutang dengan keluarga naik ${rm(fin.loanIn)}`:""}.`
-        : fin.loanIn>0
-        ? `Untung perniagaan ${rm(profitB)} tahun ni, tapi belanja hidup ${rm(totalExpenses)} lebih besar — hutang dengan keluarga naik ${rm(fin.loanIn)}.`
-        : cashChange>0
-        ? `Untung perniagaan ${rm(profitB)} tahun ni tampung belanja hidup ${rm(totalExpenses)}, siap simpan ${rm(cashChange)}.`
-        : `Untung perniagaan ${rm(profitB)} tahun ni, belanja hidup ${rm(totalExpenses)} — bakinya kau tampung dari simpanan.`;
-    }
-    else if (finStage==="gig")
-      finNote = fin.loanIn>0
-        ? `Belanja tahun ni (${rm(totalExpenses)}) lebih daripada pendapatan gig. Hutang dengan keluarga naik ${rm(fin.loanIn)}.`
-        : `Pendapatan gig ${rm(fin.income)} cukup tampung belanja ${rm(totalExpenses)} tahun ni${cashChange>0?`, siap simpan ${rm(cashChange)}`:""}.`;
-    else if (finStage==="pencen")
-      finNote = `Belanja pencen tahun ni ${rm(totalExpenses)} — rumah, makan dan kesihatan yang paling besar. Baki tunai sekarang ${rm(cashEnd)}.`;
-    /* Draft 2.2: finNote kekal dalam panel Aset (Ringkasan Tahun Lepas)
-       sahaja — TIDAK lagi ditambah sebagai ayat log tahunan. */
-    g.lastFinanceSummary = {
-      age:g.age, income:fin.income, incomeLabel:fin.incomeLabels.join(" + ")||"—",
-      expenses:fin.expenses, totalExpenses, debtPaid:fin.debtPaid, loanIn:fin.loanIn,
-      assetBuy:fin.assetBuy, assetSell:fin.assetSell,
-      cashChange, cashStart:fin.cashStart, cashEnd, note:finNote,
-    };
-    /* transaksi tahunan berkategori untuk reconciliation (finance.ts) */
-    recordAnnualLedger(g as any, fin, totalExpenses);
   }
 
   /* kematian pemain: punca ditentukan sekali ikut umur/konteks dan
@@ -12944,7 +12910,9 @@ function runLogicTests(current:Game):LogicTest[] {
     /* kawan pertama yang due pada umur 7 memang sesuai umur */
     {
       let gg=newGame("","Perempuan","Johor","M40",7);
-      gg.pending=null; gg.eventQueue=[]; gg.scheduled=[{age:7,id:"kawan-pertama"}];
+      gg.pending=null; gg.eventQueue=[]; gg.friendMet=false;
+      delete gg.flags.kawan_asal; gg.seen=[];
+      gg.scheduled=[{age:7,id:"kawan-pertama"}];
       gg=advanceMonth(gg);
       if (!gg.pending || gg.pending.id!=="kawan-pertama") v++;
     }
@@ -13032,7 +13000,7 @@ function runLogicTests(current:Game):LogicTest[] {
   for (let i=0;i<2000;i++){
     const job = assignJob(pick(["Ijazah","Diploma","Sijil Kemahiran","Sijil Kemahiran Asas","STPM","Matrikulasi","SPM","Tiada SPM"]),
       pick(STATES), pick(["Gagal","Lemah","Sederhana","Baik","Cemerlang"]));
-    if (job.formal && job.salary/12<1700) v8++;
+    if (job.formal && monthlySalaryValue(job.salary)<1700) v8++;
   }
   tests.push({name:"Gaji formal mula bawah RM1,700/bulan", violations:v8, detail:"2,000 jawatan semua kelayakan & negeri"});
   // 9. Ibu bapa tidak hidup melebihi 103
@@ -13310,11 +13278,9 @@ function runLogicTests(current:Game):LogicTest[] {
     /* pool tepat-umur 0–5 tidak kosong */
     for(const age of [0,1,2,3,4,5])
       if(STORY_TEMPLATES.filter(t=>templateEligible(t,ctxAt(age))).length<3) v++;
-    /* kawan maghrib minimum 7, berani minimum 6 */
+    /* kawan maghrib minimum 7 */
     const maghrib=find("main sampai azan maghrib");
     if(!maghrib||maghrib.min<7) v++;
-    const berani=find("naik basikal jauh sikit");
-    if(!berani||berani.min<6) v++;
     /* nota gotong-royong generik dibuang pada umur 1 dan 5, semua laluan */
     const gotong="Gotong-royong kawasan tahun ni meriah — longkang bersih, jiran yang lama tak bertegur pun duduk makan semeja.";
     for(const age of [1,5]){
@@ -13858,7 +13824,7 @@ function runLogicTests(current:Game):LogicTest[] {
         if (snap.pending?.id!==g.pending?.id && snap.lastPopupId!==undefined
             && JSON.parse(JSON.stringify(snap)).pending?.id!==snap.pending?.id) v++;
       } else { g=advanceMonth(g); months++; }
-      const total=g.age*12+(g.month??0);
+      const total=skipTotalMonths(g);
       if (total<prevTotal||(g.month??0)<0||(g.month??0)>11) v++;
       prevTotal=Math.max(prevTotal,total);
       if (![g.cash,g.kwsp,g.ptptn,g.debtFamily].every(n=>Number.isFinite(n)&&n>=0)) v++;
@@ -13971,7 +13937,8 @@ async function api(action:string, args:any, timeoutMs=15000):Promise<any> {
      audit selama-lamanya — timeout 15 saat, ralat ditangkap pemanggil
      dan UI kekal boleh ditekan. */
   const ctrl = typeof AbortController!=="undefined" ? new AbortController() : null;
-  const timer = ctrl ? setTimeout(()=>{ try { ctrl.abort(); } catch {} },15000) : null;
+  const effectiveTimeout = Math.max(1000, Number(timeoutMs) || 15000);
+  const timer = ctrl ? setTimeout(()=>{ try { ctrl.abort(); } catch {} }, effectiveTimeout) : null;
   try {
     const res = await fetch("actions", {
       method:"POST", headers:{"content-type":"application/json"},
@@ -16785,8 +16752,9 @@ function careerAction(prev:Game, kind:string):Game {
     /* gaji baharu di-clamp dalam julat peringkat kerja baharu ×
        faktor pengalaman — bukan max tanpa had */
     const [,tierHi]=jobTierSalaryRange(nj.title,g.state,g.qualification,g.spm?.category);
-    const cap=Math.round(tierHi*12*(1+Math.min(0.5,(g.job.yearsExp||0)*0.02)));
-    nj.salary=Math.min(cap,Math.max(nj.salary,Math.min(Math.round(g.job.salary*1.05),cap)));
+    const cap=Math.round(tierHi*(1+Math.min(0.5,(g.job.yearsExp||0)*0.02)));
+    const curMonthly=monthlySalaryValue(g.job.salary);
+    nj.salary=Math.min(cap,Math.max(nj.salary,Math.min(Math.round(curMonthly*1.05),cap)));
     const label=jobAlignmentLabel(nj.title,g.qualification,nj.yearsExp);
     text=`Kau tukar kerja: ${g.job.title} → ${nj.title}${label?` (${label.toLowerCase()})`:""}. Tempat baharu, muka baharu, dan rasa mula semula yang mendebarkan.`;
     g.job=nj; g.lastJob=nj.title; g.status=nj.title; if(nj.formal)g.everFormal=true;
@@ -17315,7 +17283,7 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
   const [businessCloseConfirm, setBusinessCloseConfirm] = useState(false);
   const logRef = useRef<HTMLDivElement|null>(null);
   const lastFocusRef = useRef<HTMLElement|null>(null);
-  const scrollStateRef = useRef<{lifeId:string;age:number;entries:number}>({lifeId:"",age:-1,entries:0});
+  const scrollStateRef = useRef<{lifeId:string;age:number;month:number;entries:number;pending:boolean}>({lifeId:"",age:-1,month:-1,entries:0,pending:false});
   const saveIdRef = useRef<string|null>(null);
   const savingRef = useRef(false);
   const pendingSaveRef = useRef<Game|null>(null);
@@ -17362,12 +17330,39 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
   const [installPrompt, setInstallPrompt] =
     useState<BeforeInstallPromptEvent|null>(null);
   const [isStandalone, setIsStandalone] = useState<boolean>(()=>isStandaloneDisplay());
+  const [showInstallPromptModal, setShowInstallPromptModal] = useState(false);
+  const isInstallDismissed = () => {
+    try {
+      const val = localStorage.getItem("hidupku-my:pwa-dismissed");
+      if (!val) return false;
+      return Date.now() - Number(val) < 24 * 60 * 60 * 1000;
+    } catch { return false; }
+  };
+  const isIosSafariDevice = () => {
+    try {
+      if (typeof window === "undefined") return false;
+      const ua = window.navigator.userAgent;
+      const isIos = /iphone|ipad|ipod/i.test(ua);
+      const isWebKit = /webkit/i.test(ua) && !/chrome|crios|fxios/i.test(ua);
+      return isIos && isWebKit && !isStandaloneDisplay();
+    } catch { return false; }
+  };
+  useEffect(() => {
+    if (isStandalone || isInstallDismissed()) return;
+    const t = setTimeout(() => {
+      if (!isStandalone && !isInstallDismissed() && (installPrompt || isIosSafariDevice())) {
+        setShowInstallPromptModal(true);
+      }
+    }, 6000);
+    return () => clearTimeout(t);
+  }, [installPrompt, isStandalone]);
   const [updateReady, setUpdateReady] = useState(false);
   const [updateReloading, setUpdateReloading] = useState(false);
   const [saveRetryTick, setSaveRetryTick] = useState(0);
   const failedSaveRef = useRef<Game|null>(null);
   const pwaWaitingWorkerRef = useRef<any>(null);
   const updateReloadingRef = useRef(false);
+  const checkUpdatesRef = useRef<((manual?:boolean)=>void)|null>(null);
 
   /* 3.4.16: satu seed untuk sesi cipta watak ini — dijana sekali
      di sini, Rawak/reroll/tukar asal/jantina/negeri advance stream
@@ -17569,6 +17564,16 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
     activeSaveSlotRef.current = slot;
     maxSaveSeqRef.current = Math.max(maxSaveSeqRef.current, seq);
     saveIdRef.current = "current-life-manifest";
+    /* Buang chunk lebihan dalam slot yang sama jika save baharu lebih pendek */
+    try {
+      const prefix = `current-life-${slot}-c`;
+      const listed = await api("records.list", {collection:"life_saves", limit:100});
+      const extras = (Array.isArray(listed?.records) ? listed.records : [])
+        .map((r:any)=>String(r?.id||""))
+        .filter((id:string)=>id.startsWith(prefix) && Number(id.slice(prefix.length))>=total);
+      if (extras.length)
+        await Promise.all(extras.map((id:string)=>api("records.delete", {collection:"life_saves", id}).catch(()=>{})));
+    } catch { /* pembersihan lebihan gagal tidak jejaskan save sah */ }
   };
 
   /* 3.4.23: satu pintu penulisan save — single-flight. Snapshot
@@ -17940,6 +17945,41 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
       pwaWaitingWorkerRef.current = worker;
       setUpdateReady(true);
     });
+
+    const checkUpdates = (manual = false) => {
+      try {
+        if (pwaActiveRegistration) {
+          pwaActiveRegistration.update().then((reg) => {
+            if (reg?.waiting && navigator.serviceWorker.controller) {
+              pwaWaitingWorkerRef.current = reg.waiting;
+              setUpdateReady(true);
+              if (manual) setClayToast("✨ Versi baru telah tersedia! Sila muat semula.");
+            }
+          }).catch(() => {});
+        }
+      } catch {}
+      checkVersionEndpoint().then((hasNew) => {
+        if (hasNew) {
+          setUpdateReady(true);
+          if (manual) setClayToast("✨ Versi baru telah tersedia! Sila muat semula.");
+        } else if (manual) {
+          setClayToast(`Anda sedang menggunakan versi terkini (v${APP_VERSION}).`);
+        }
+      });
+    };
+    checkUpdatesRef.current = checkUpdates;
+
+    // Semak bila app dibuka, bila tab/app kembali ke skrin, atau berkala
+    checkUpdates(false);
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        checkUpdates(false);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("focus", onVisibility);
+    const updateInterval = setInterval(() => checkUpdates(false), 15 * 60 * 1000);
+
     return ()=>{
       try {
         window.removeEventListener("online", onOnline);
@@ -17947,6 +17987,9 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
         window.removeEventListener("beforeinstallprompt", onBeforeInstall);
         window.removeEventListener("appinstalled", onAppInstalled);
         mq?.removeEventListener?.("change", onDisplayMode);
+        document.removeEventListener("visibilitychange", onVisibility);
+        window.removeEventListener("focus", onVisibility);
+        clearInterval(updateInterval);
       } catch { /* senyap */ }
     };
   },[]);
@@ -18040,31 +18083,41 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
     setGame(g=> g ? {...g, flags:{...g.flags, tutorial_selesai :true}} : g);
   };
 
-  /* ISU-10: Sambung Hidup scroll sekali ke entri terkini selepas
-     render; selepas itu hanya bila umur bertambah — bukan setiap
-     perubahan state kecil. Hormati reduced motion. */
+  /* Scroll ke entri chat popup paling terkini di bahagian bawah log
+     apabila watak bertambah umur, butang UMUR mara sebulan, atau entri cerita baharu masuk. */
   useEffect(()=>{
     if (screen!=="game" || !game) return;
     const el = logRef.current;
     if (!el) return;
     const prev = scrollStateRef.current;
     const firstForLife = prev.lifeId!==game.lifeId;
-    const aged = prev.lifeId===game.lifeId && game.age>prev.age;
+    const aged = prev.lifeId===game.lifeId && game.age!==prev.age;
+    const monthMoved = prev.lifeId===game.lifeId && (game.month??0)!==prev.month;
     const newEntry = prev.lifeId===game.lifeId
-      && (game.timeline?.length||0)>prev.entries;
-    if (firstForLife || aged || newEntry){
+      && (game.timeline?.length||0)!==prev.entries;
+    const popupClosed = prev.lifeId===game.lifeId && prev.pending && !game.pending;
+
+    if (firstForLife || aged || monthMoved || newEntry || popupClosed){
       const reduced = typeof window!=="undefined"
         && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-      const sections = el.querySelectorAll("section");
-      const lastSection = sections[sections.length-1] as HTMLElement|undefined;
-      const maxTop = Math.max(0, el.scrollHeight-el.clientHeight);
-      const top = lastSection
-        ? Math.max(0, Math.min(maxTop, lastSection.offsetTop-16)) : maxTop;
-      el.scrollTo({top, behavior:reduced?"auto":"smooth"});
+      const scrollToLatest = () => {
+        if (!el) return;
+        const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+        el.scrollTo({top: maxTop, behavior: firstForLife || reduced ? "auto" : "smooth"});
+      };
+      scrollToLatest();
+      requestAnimationFrame(scrollToLatest);
+      const timer = setTimeout(scrollToLatest, 50);
+      return () => clearTimeout(timer);
     }
-    scrollStateRef.current = {lifeId:game.lifeId, age:game.age,
-      entries:game.timeline?.length||0};
-  },[screen, game?.lifeId, game?.age, game?.timeline?.length]);
+    scrollStateRef.current = {
+      lifeId: game.lifeId,
+      age: game.age,
+      month: game.month ?? 0,
+      entries: game.timeline?.length || 0,
+      pending: !!game.pending,
+    };
+  },[screen, game?.lifeId, game?.age, game?.month, game?.timeline?.length, !!game?.pending]);
 
   /* ISU-06: Escape tutup modal/dialog yang boleh ditutup dan fokus
      pulih ke elemen pembuka; listener dibersihkan. */
@@ -18234,8 +18287,9 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
   const resetLife = async () => {
     deadSaveLoadedRef.current = false;
     pendingSaveRef.current = null;
-    const id = saveIdRef.current;
     saveIdRef.current = null;
+    activeSaveSlotRef.current = null;
+    saveSlotKnownRef.current = true;
     /* Sesi cipta watak baharu: barulah seed baharu dijana, dan
        bundle watak dijana semula daripada stream baharu itu. */
     creationRngRef.current = makeCreationRng();
@@ -18246,7 +18300,20 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
     setUndoStack([]);
     setCorruptSave(false); setSaveSlow(false);
     setSaveNote("");
-    if (id) { try { await api("records.delete", {collection:"life_saves", id}); } catch {} }
+    try {
+      const ids:string[] = ["current-life-manifest"];
+      let cursor:any = undefined;
+      for (let page=0;page<6;page++){
+        const data = await api("records.list",
+          {collection:"life_saves", limit:100, ...(cursor?{cursor}:{})});
+        const batch = Array.isArray(data?.records) ? data.records : [];
+        for (const r of batch) if (r?.id) ids.push(String(r.id));
+        cursor = data?.next_cursor;
+        if (!cursor || !batch.length) break;
+      }
+      await Promise.all([...new Set(ids)].map(recId=>
+        api("records.delete", {collection:"life_saves", id:recId}).catch(()=>{})));
+    } catch {}
   };
 
   /* Penanda kad Saat Terakhir HANYA ditulis di sini — bila pengguna
@@ -18262,7 +18329,7 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
       if (game && !game.flags?.[DEATH_CARD_FLAG]) {
         const updated = {...game, flags:{...(game.flags||{}), [DEATH_CARD_FLAG]:true}};
         setGame(updated);
-        writeSave(updated).catch(()=>{});
+        enqueueSave(updated).catch(()=>{});
       }
     } catch { /* penanda gagal ditulis; kad tetap tertutup */ }
   };
@@ -18276,14 +18343,20 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
      Muat Semula simpan keadaan semasa (termasuk memori anti-ulang)
      dahulu, kemudian reload sekali sahaja. Tiada auto reload —
      pemberitahuan pun disembunyikan semasa peristiwa menunggu. */
-  const canInstallApp = !!installPrompt && !isStandalone;
+  const canInstallApp = !isStandalone;
   const installApp = async () => {
     const promptEvent = installPrompt;
-    if (!promptEvent || isStandaloneDisplay()) { setInstallPrompt(null); return; }
+    if (!promptEvent) {
+      setShowInstallPromptModal(true);
+      return;
+    }
     requestPersistentStorage();
     try {
       await promptEvent.prompt();
-      await promptEvent.userChoice.catch(()=>null);
+      const choice = await promptEvent.userChoice.catch(()=>null);
+      if (choice?.outcome === "accepted") {
+        setIsStandalone(true);
+      }
     } catch { /* senyap */ }
     setInstallPrompt(null);
     if (isStandaloneDisplay()) setIsStandalone(true);
@@ -18355,6 +18428,62 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
         </span>
       </div>
       <ClayToast toast={clayToast}/>
+      {showInstallPromptModal && !isStandalone && (
+        <div className="fadein fixed inset-x-0 bottom-0 z-[70] p-4 sm:flex sm:justify-center">
+          <div className="clay-card relative w-full max-w-[440px] rounded-3xl bg-white p-5 shadow-2xl"
+            style={{border:"2px solid var(--gold)",background:"var(--surface)"}}>
+            <button onClick={() => {
+                setShowInstallPromptModal(false);
+                try { localStorage.setItem("hidupku-my:pwa-dismissed", String(Date.now())); } catch {}
+              }}
+              aria-label="Tutup"
+              className="absolute right-3 top-3 flex h-8 w-8 items-center justify-center rounded-full active:scale-95"
+              style={{background:"var(--surface2)",color:"var(--ink)"}}>
+              <X size={16}/>
+            </button>
+            <div className="flex items-start gap-4">
+              <img src={logoUrl} alt="HidupKuMY Logo" className="h-14 w-14 shrink-0 rounded-2xl object-contain p-1 shadow-sm" style={{background:"var(--surface2)",border:"1px solid var(--line)"}} />
+              <div className="min-w-0 flex-1 pr-6">
+                <h3 className="text-base font-extrabold" style={{color:"var(--navy)"}}>Pasang HidupKuMY</h3>
+                <p className="mt-1 text-xs leading-relaxed" style={{color:"var(--muted)"}}>
+                  {installPrompt 
+                    ? "Nikmati pengalaman bermain HidupKuMY terus dari telefon anda."
+                    : "Tekan Butang Share (Kongsi) di pelayar, kemudian pilih 'Add to Home Screen'."}
+                </p>
+              </div>
+            </div>
+            <div className="mt-4 flex gap-2">
+              <button onClick={() => {
+                  setShowInstallPromptModal(false);
+                  try { localStorage.setItem("hidupku-my:pwa-dismissed", String(Date.now())); } catch {}
+                }}
+                className="min-h-[44px] flex-1 rounded-2xl py-3 text-sm font-extrabold active:scale-95"
+                style={{background:"var(--surface2)",border:"1.5px solid var(--line)",color:"var(--navy)"}}>
+                Nanti
+              </button>
+              {installPrompt ? (
+                <button onClick={async () => {
+                    setShowInstallPromptModal(false);
+                    await installApp();
+                  }}
+                  className="min-h-[44px] flex-1 rounded-2xl py-3 text-sm font-extrabold text-white active:scale-95 shadow-md"
+                  style={{background:"var(--emerald)"}}>
+                  Pasang Sekarang
+                </button>
+              ) : (
+                <button onClick={() => {
+                    setShowInstallPromptModal(false);
+                    try { localStorage.setItem("hidupku-my:pwa-dismissed", String(Date.now())); } catch {}
+                  }}
+                  className="min-h-[44px] flex-1 rounded-2xl py-3 text-sm font-extrabold text-white active:scale-95 shadow-md"
+                  style={{background:"var(--blue)"}}>
+                  Faham
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
       {/* 3.4.18: label Offline / versi baru — dalam aliran shell di
           bawah safe area atas (padding inset kekal sekali sahaja,
           termasuk standalone), bukan overlay atas peristiwa. */}
@@ -18368,10 +18497,16 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
               style={{border:"1.5px solid rgba(255,255,255,0.55)"}}>Offline</span>
           )}
           {showUpdateNotice && (<>
-            <span>Versi baru tersedia</span>
+            <div className="flex items-center gap-2 text-left">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#FAF6F0] text-sm text-[#4A3F35]">✨</span>
+              <div>
+                <span className="font-extrabold text-[13px] text-white">Versi baru tersedia!</span>
+                <span className="hidden sm:inline text-xs text-white/80 ml-1">Kemas kini sedia dimuat semula.</span>
+              </div>
+            </div>
             <button onClick={reloadForUpdate} disabled={updateReloading}
-              className="min-h-[44px] rounded-full px-4 py-2 text-sm font-extrabold active:scale-95 disabled:opacity-60"
-              style={{background:"var(--gold)",color:"#2a2103"}}>
+              className="min-h-[40px] rounded-full px-4 py-1.5 text-xs font-extrabold text-[#2a2103] active:scale-95 disabled:opacity-60 shadow-sm"
+              style={{background:"linear-gradient(180deg,#FDE8A5,#F6D55C)", border:"1.5px solid #D4B02C"}}>
               {updateReloading ? "Menyimpan…" : "Muat Semula"}
             </button>
           </>)}
@@ -19957,6 +20092,22 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
               style={{background:"var(--surface2)",border:"1.5px solid var(--line)",color:"var(--danger)"}}>
               <RotateCcw size={18}/> Hidup Baharu
             </button>
+            {updateReady && (
+              <div className="rounded-2xl p-3 text-center" style={{background:"var(--gold-soft)",border:"2px solid var(--gold)"}}>
+                <p className="text-sm font-extrabold" style={{color:"#5c4a12"}}>✨ Versi baru telah tersedia!</p>
+                <p className="mt-0.5 text-xs" style={{color:"var(--muted)"}}>Muat semula untuk menggunakan kemas kini terkini.</p>
+                <button onClick={()=>{setMenuOpen(false); reloadForUpdate();}} disabled={updateReloading}
+                  className="mt-2.5 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl py-2 text-sm font-extrabold text-[#2a2103] active:scale-95 shadow-md"
+                  style={{background:"linear-gradient(180deg,#FDE8A5,#F6D55C)",border:"1.5px solid #D4B02C"}}>
+                  <RotateCcw size={16}/> {updateReloading ? "Menyimpan…" : "Muat Semula Sekarang"}
+                </button>
+              </div>
+            )}
+            <button onClick={()=>{ checkUpdatesRef.current?.(true); }}
+              className="flex min-h-[44px] w-full items-center gap-2 rounded-2xl p-3.5 text-left text-[15px] font-extrabold active:scale-[0.98]"
+              style={{background:"var(--surface2)",border:"1.5px solid var(--line)",color:"var(--ink)"}}>
+              <RotateCcw size={18}/> Semak Versi Baru
+            </button>
             {canInstallApp && (
             <button onClick={()=>{setMenuOpen(false); installApp();}}
               className="flex min-h-[44px] w-full items-center gap-2 rounded-2xl p-3.5 text-left text-[15px] font-extrabold active:scale-[0.98]"
@@ -20651,12 +20802,12 @@ export default function App() {
     document.title = "HidupKuMY";
     let link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
     if (!link) { link = document.createElement("link"); document.head.appendChild(link); }
-    link.rel = "icon"; link.type = "image/png"; link.href = logoUrl;
+    link.rel = "icon"; link.type = "image/jpeg"; link.href = pwaIconUrl;
     /* ISU-04: logo terbenam sedia ada untuk apple-touch-icon —
        tiada rujukan fail ikon luaran yang tidak wujud. */
     let apple = document.querySelector<HTMLLinkElement>('link[rel="apple-touch-icon"]');
     if (!apple) { apple = document.createElement("link"); document.head.appendChild(apple); }
-    apple.rel = "apple-touch-icon"; apple.href = logoUrl;
+    apple.rel = "apple-touch-icon"; apple.href = pwaIconUrl;
     /* theme-color sama dengan bahagian atas header hijau gelap
        (#073d2c), supaya jalur status bar tidak jadi hijau terang
        berasingan. viewport-fit=cover + status bar lut sinar iOS

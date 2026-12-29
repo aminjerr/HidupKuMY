@@ -1,20 +1,34 @@
 {
-  "background_color": "#FAF6F0",
-  "description": "Simulator kehidupan Malaysia",
+  "name": "HidupKuMY",
+  "short_name": "HidupKuMY",
+  "description": "HidupKuMY — jalani satu hidup penuh di Malaysia, dari kecil sampai tua. Setiap pilihan kecil boleh ubah cerita kau.",
+  "start_url": "./",
+  "scope": "./",
   "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#EFE8DC",
+  "theme_color": "#FAF6F0",
+  "lang": "ms-MY",
+  "dir": "ltr",
+  "categories": ["games"],
   "icons": [
     {
-      "purpose": "any",
-      "sizes": "any",
-      "src": "./hidupku_logo_cutout.png",
-      "type": "image/png"
+      "src": "./pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
-  ],
-  "lang": "ms",
-  "name": "HidupKuMY",
-  "scope": "./",
-  "short_name": "HidupKuMY",
-  "start_url": "./",
-  "theme_color": "#FAF6F0",
-  "version": "1.0.0"
+  ]
 }

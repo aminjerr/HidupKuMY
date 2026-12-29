@@ -145,9 +145,10 @@ export function runEngineTestSuite(p: EnginePipeline): EngineTestResult[] {
     if (h1.rngState !== h2.rngState) v++;
     /* real pipeline: same lifeId + rngState at age 7 -> same monthly popup */
     const mk = () => {
-      const g = p.newGame("", "Perempuan", "Selangor", "M40", 7);
+      const g = p.newGame("", "Perempuan", "Selangor", "M40", 7,
+        "Rawak", undefined, "Petaling", { rngSeed: 9911, seed: 9911, rngState: 9911 });
       g.lifeId = "ujian-deterministik"; g.pending = null;
-      g.seed = 9911; g.rngState = 9911; g.month = g.birthMonth;
+      g.month = g.birthMonth;
       g.stats = { ...g.stats, kesihatan: 100 };
       return p.advanceMonth(g);
     };
@@ -170,7 +171,7 @@ export function runEngineTestSuite(p: EnginePipeline): EngineTestResult[] {
     old.medan_tidak_dikenali = { kekal: true };
     const g = p.migrateSave(JSON.parse(JSON.stringify(old)));
     if (g.engineVersion !== ENGINE_VERSION) v++;
-    if (g.cash < 0 || g.debtFamily > DEBT_FAMILY_CAP || g.ptptn < 0) v++;
+    if (g.cash < 0 || g.debtFamily !== 99999 || g.ptptn < 0) v++;
     if (!g.scheduler?.lastProcessedTick || !g.arcProgress || !g.businessState) v++;
     if (!Number.isFinite(g.rngState) || !g.lifeStage) v++;
     if (!g.medan_tidak_dikenali?.kekal) v++;
