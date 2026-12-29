@@ -69,14 +69,10 @@ input,select{min-height:44px;font-family:inherit;border-radius:16px!important;ba
 .clay-perforation{border-top:2px dashed #D8CBB3}
 .clay-scrapbook{background:linear-gradient(180deg,#FFFDF8,#FAF6F0);border-radius:26px;
   border:2px solid #fff;box-shadow:inset 0 2px 5px rgba(255,255,255,.95)}
-.log-scroll::-webkit-scrollbar{width:5px}
-.log-scroll::-webkit-scrollbar-thumb{background:#D8CBB3;border-radius:99px}
-/* Tiada mask-image pada log: mask buat 14px atas kad (latar, border
-   dan teks yang sedang scroll) lutsinar, jadi cebisan huruf nampak
-   tersepit di celah antara kad profil dan kad log. Kad log mesti
-   solid sampai ke tepi atasnya; teks terpotong bersih di border. */
 .log-scroll{padding-left:max(1rem,env(safe-area-inset-left,0px));padding-right:max(1rem,env(safe-area-inset-right,0px));
-  overflow-x:clip;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+  overflow-x:clip;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
+  scrollbar-width:none;-ms-overflow-style:none}
+.log-scroll::-webkit-scrollbar{display:none;width:0;height:0}
 .game-log{overflow:hidden;contain:layout style}
 .story-log-age-section{content-visibility:auto;contain-intrinsic-size:0 112px}
 .bleed-x{margin-left:calc(-1 * max(1rem,env(safe-area-inset-left,0px)));margin-right:calc(-1 * max(1rem,env(safe-area-inset-right,0px)));
@@ -89,6 +85,10 @@ input,select{min-height:44px;font-family:inherit;border-radius:16px!important;ba
 .clay-phone{width:100%;max-width:430px!important;margin-left:auto;margin-right:auto;position:relative;
   background:linear-gradient(180deg,#FDFBF7 0%,#FAF6F0 52%,#F3ECE0 100%)!important;
   box-shadow:0 0 0 1px rgba(255,255,255,.8),0 28px 68px -18px rgba(96,80,62,.34),0 0 48px -20px rgba(134,182,156,.3)}
+.clay-phone-scroll{scrollbar-width:none;-ms-overflow-style:none}
+.clay-phone-scroll::-webkit-scrollbar{display:none;width:0;height:0}
+.clay-phone,.clay-phone *,.fixed.inset-0,.fixed.inset-0 *{scrollbar-width:none;-ms-overflow-style:none}
+.clay-phone::-webkit-scrollbar,.clay-phone *::-webkit-scrollbar,.fixed.inset-0::-webkit-scrollbar,.fixed.inset-0 *::-webkit-scrollbar{display:none;width:0;height:0}
 @media (min-width:640px){
   .clay-shell{align-items:center;justify-content:center}
   .clay-phone{height:852px;max-height:94dvh;flex:none!important;border-radius:44px;border:10px solid #fff;overflow:hidden}
