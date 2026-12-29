@@ -14,6 +14,8 @@ import { ENGINE_VERSION } from "./migration";
 import { runHseTests } from "./hse";
 import { runStoryTests } from "./storyEngine";
 import { validatePlayerName, shortNameOf, parsePersonNameCore } from "./names";
+import { ensureAntagonistState, tickAntagonistYear } from "./antagonist";
+import { mulberry32 } from "./rng";
 
 export type EnginePipeline = {
   newGame: (...args: any[]) => any;
@@ -324,6 +326,27 @@ export function runEngineTestSuite(p: EnginePipeline): EngineTestResult[] {
     if (parsedChinese.surname !== "Ng" || parsedChinese.given !== "Jia Hui") v++;
     push("Name Engine: pengekalan rekod keluarga, nama manual, nameShort & RNG merentas save/load",
       v, `${sampleNames.length} kes manual + migrasi save lama`);
+  }
+  { /* Antagonist Engine: legacy migration, idempotent tick, NPC preservation */
+    let v = 0;
+    const g = p.newGame("Ahmad bin Ali", "Lelaki", "Selangor", "M40", 24,
+      "Melayu", undefined, "Shah Alam", { rngSeed: 314159, seed: 314159, rngState: 314159 });
+    const legacy = JSON.parse(JSON.stringify(g));
+    delete legacy.antagonist;
+    const origNpcNames = (legacy.npcs || []).map((n: any) => `${n.id}:${n.name}`);
+    const migrated = p.migrateSave(legacy);
+    if (!migrated.antagonist || migrated.antagonist.version !== 1) v++;
+    const afterNpcNames = (migrated.npcs || []).map((n: any) => `${n.id}:${n.name}`);
+    if (JSON.stringify(origNpcNames) !== JSON.stringify(afterNpcNames)) v++;
+    /* Tick idempotence: calling twice at same age skips second run */
+    const state = ensureAntagonistState(migrated);
+    const first = tickAntagonistYear(migrated, mulberry32(12345));
+    const eventsAfterFirst = state.events.length;
+    const second = tickAntagonistYear(migrated, mulberry32(12345));
+    if (first.skipped || !second.skipped) v++;
+    if (state.events.length !== eventsAfterFirst) v++;
+    push("Antagonist Engine: migrasi save lama, pemeliharaan NPC & tick idempotent",
+      v, `events=${eventsAfterFirst}, secondSkipped=${second.skipped}`);
   }
   return tests;
 }

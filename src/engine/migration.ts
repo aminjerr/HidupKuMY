@@ -14,6 +14,7 @@ import { registerExistingNpcs } from "./npcRegistry";
 import { lifeStageForAge, educationStageForAge } from "./lifeStage";
 import { repairEconomyFields } from "./economy";
 import { ensureHseState } from "./hse";
+import { ensureAntagonistState } from "./antagonist";
 
 export const ENGINE_VERSION = "3.5.1";
 
@@ -58,6 +59,9 @@ export function migrateEngineFields(g: any, version = ENGINE_VERSION): any {
   /* HSE v1.0: save lama tanpa g.hse dapat default; state HSE yang sah
      kekal (events/news/minds dihadkan), tiada data lama dibuang */
   ensureHseState(g);
+  /* Antagonist Engine v1: save lama tanpa g.antagonist dapat default;
+     profil, memori, hubungan & puak sedia ada kekal terpelihara */
+  ensureAntagonistState(g);
   /* finance: repair invalid balances, ledger defaults */
   normalizeFinance(g);
   if (g.lastFinanceSummary === undefined) g.lastFinanceSummary = null;

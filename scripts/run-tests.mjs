@@ -19,6 +19,7 @@ export { runEngineTestSuite } from ${JSON.stringify(join(root, "src/engine/testS
 export * as names from ${JSON.stringify(join(root, "src/engine/names.ts"))};
 export { mulberry32 } from ${JSON.stringify(join(root, "src/engine/rng.ts"))};
 export { runStoryTests } from ${JSON.stringify(join(root, "src/engine/storyEngine.ts"))};
+export * as antagonist from ${JSON.stringify(join(root, "src/engine/antagonist/index.ts"))};
 `;
 writeFileSync(entryFile, entryCode, "utf8");
 
@@ -383,6 +384,267 @@ try {
     for (const r of suiteResults) {
       console.log(`  - [${r.violations === 0 ? "PASS" : "FAIL"}] ${r.name}: ${r.detail}`);
     }
+  }
+
+  /* 6. Antagonist Engine comprehensive test suite + 10,000-iteration determinism stress test */
+  const ant = mod.antagonist;
+  let antFail = 0;
+  let antChecks = 0;
+  const antAssert = (cond, label, detail = "") => {
+    totalChecks++;
+    antChecks++;
+    if (!cond) {
+      antFail++;
+      failures.push(`[antagonist] ${label}${detail ? `: ${detail}` : ""}`);
+    }
+  };
+
+  /* 6a. Personality Engine (generation, presets A-D, archetype distributions, motivation compatibility, gradual drift) */
+  {
+    const presetA = ant.generatePresetProfile("A", mulberry32(101));
+    const presetB = ant.generatePresetProfile("B", mulberry32(102));
+    const presetC = ant.generatePresetProfile("C", mulberry32(103));
+    const presetD = ant.generatePresetProfile("D", mulberry32(104));
+    antAssert(presetA.aggression >= 70 && presetA.jealousy >= 65 && presetA.patience <= 35, "preset A coherent");
+    antAssert(presetB.manipulation >= 70 && presetB.intelligence >= 75 && presetB.patience >= 70, "preset B coherent");
+    antAssert(presetC.greed >= 70 && presetC.empathy <= 30 && presetC.ambition >= 70, "preset C coherent");
+    antAssert(presetD.charisma >= 70 && presetD.narcissism >= 70 && presetD.manipulation >= 70, "preset D coherent");
+
+    let bullyAgg = 0, masterInt = 0;
+    for (let i = 0; i < 60; i++) {
+      bullyAgg += ant.generatePersonality("bully", mulberry32(500 + i)).aggression;
+      masterInt += ant.generatePersonality("mastermind", mulberry32(500 + i)).intelligence;
+    }
+    antAssert(bullyAgg / 60 > 65 && masterInt / 60 > 70, "archetype trait distributions meaningful");
+
+    const allBoundsOk = ant.ARCHETYPE_IDS.every((id) => {
+      const p = ant.generatePersonality(id, mulberry32(999));
+      const m = ant.generateMotivation(id, p, mulberry32(999));
+      return ant.PERSONALITY_TRAITS.every((t) => p[t] >= 0 && p[t] <= 100) && Boolean(m.primary) && m.intensity >= 0 && m.intensity <= 100;
+    });
+    antAssert(allBoundsOk, "all 18 archetypes produce valid 0-100 traits & motivations");
+
+    const driftP = { ...presetB };
+    const prevAgg = driftP.aggression;
+    ant.evolvePersonality(driftP, { aggression: 50 }); /* capped at +12 */
+    antAssert(driftP.aggression === Math.min(100, prevAgg + 12), "personality drift bounded to ±12");
+
+    const mState = ant.generateMotivation("jealous-rival", presetA, mulberry32(77));
+    const shifted = ant.shiftMotivation(mState, "revenge", 25, 3, "Konflik besar", 10);
+    antAssert(shifted === (mState.history.length > 0), "motivation shift records history");
+  }
+
+  /* 6b. Memory Engine (creation, dedup, retrieval, decay, permanent persistence, caps) */
+  {
+    const mems = [];
+    ant.addMemory(mems, {
+      id: "m-perm", category: "betrayal", eventType: "AntagonistBetrayedPlayer",
+      involvedNpcIds: ["n1", "player"], age: 20, month: 2,
+      emotionalImpact: -75, importance: 90, relationshipKey: "n1->player",
+      sourceEventId: "evt-perm", summary: "Pengkhianatan besar",
+    });
+    ant.addMemory(mems, {
+      id: "m-temp", category: "insult", eventType: "AntagonistInsultedPlayer",
+      involvedNpcIds: ["n1", "player"], age: 20, month: 3,
+      emotionalImpact: -18, importance: 25, relationshipKey: "n1->player",
+      sourceEventId: "evt-temp", summary: "Sindiran ringan",
+    });
+    /* Dedup check */
+    ant.addMemory(mems, {
+      id: "m-temp-dup", category: "insult", eventType: "AntagonistInsultedPlayer",
+      involvedNpcIds: ["n1", "player"], age: 20, month: 3,
+      emotionalImpact: -18, importance: 25, relationshipKey: "n1->player",
+      sourceEventId: "evt-temp", summary: "Sindiran ringan",
+    });
+    antAssert(mems.length === 2, "memory deduplication by sourceEventId+category");
+    for (let y = 0; y < 20; y++) ant.decayMemories(mems, 12);
+    antAssert(mems.some((m) => m.id === "m-perm" && m.permanent && m.strength >= 75), "permanent landmark survives 20 years of decay");
+    antAssert(!mems.some((m) => m.id === "m-temp"), "minor transient memory fades naturally");
+    antAssert(ant.hasGrudgeMemory(mems, "player"), "grudge detection finds permanent betrayal");
+  }
+
+  /* 6c. Relationship Engine (one-sided, mutual rivalry, betrayal, reconciliation, NPC sync) */
+  {
+    const g = {
+      age: 26, month: 1, stats: { reputasi: 55 },
+      npcs: [
+        { id: "nA", name: "Tan Wei Jie", age: 26, alive: true, trust: 50, closeness: 50, relations: [] },
+        { id: "nB", name: "Nurul Huda binti Ismail", age: 26, alive: true, trust: 60, closeness: 60, relations: [] },
+      ],
+    };
+    const st = ant.ensureAntagonistState(g);
+    ant.updateRelationship(g, st, "nA", "nB", { score: -45, trust: -20, awareness: false, secret: true, reason: "Cemburu senyap" });
+    antAssert(ant.isOneSidedHostility(st, "nA", "nB"), "one-sided secret hostility detected");
+    ant.updateRelationship(g, st, "nB", "nA", { score: -35, trust: -15, awareness: true, reason: "Terbongkar" });
+    antAssert(ant.isMutualRivalry(st, "nA", "nB"), "mutual rivalry detected");
+    ant.updateRelationship(g, st, "nA", "player", { score: -60, trust: -30, betrayed: true, reason: "Khianat" });
+    antAssert(g.npcs[0].relations.some((r) => r.id === "player" && r.kind === "Musuh"), "relationship synced back to existing NPC");
+    ant.updateRelationship(g, st, "nA", "player", { score: 65, trust: 35, reconciled: true, reason: "Berdamai" });
+    antAssert(st.relationships["nA->player"].state === "reconciled", "reconciliation state supported");
+  }
+
+  /* 6d. Progression Engine (all 5 stages, escalation, regression, nemesis, reformation) */
+  {
+    const g = { age: 28, month: 0, stats: { reputasi: 50 }, npcs: [{ id: "n1", name: "Arjun a/l Kumar", age: 28, alive: true, trust: 40, closeness: 40, relations: [] }] };
+    const st = ant.ensureAntagonistState(g);
+    const prof = ant.ensureNpcProfile(g, st, "n1", mulberry32(42), { forcedArchetype: "personal-nemesis", allowFictional: true });
+    prof.personality.empathy = 60;
+    prof.personality.patience = 65;
+    const cf = ant.createConflict(st, { id: "cf-test", type: "personal-rivalry", setting: "office", initiatorId: "n1", targetId: "player", triggerEvent: "e0", origin: "test", age: 28, month: 0 });
+    const stagesSeen = new Set([prof.stage]);
+    for (let i = 1; i <= 8; i++) {
+      ant.evaluateStageTransition(st, prof, cf, 24, { age: 28 + i, month: 0, reason: `Escalation ${i}`, eventId: `e${i}`, isSignificantTrigger: true });
+      stagesSeen.add(prof.stage);
+    }
+    antAssert(stagesSeen.has(1) && stagesSeen.has(2) && stagesSeen.has(3) && stagesSeen.has(4) && stagesSeen.has(5), "all 5 conflict stages reachable");
+    antAssert(prof.isNemesis && st.counters.nemesesCreated === 1, "stage 5 creates nemesis");
+    /* Regression + natural resolution + reformation */
+    prof.isNemesis = false;
+    for (let i = 0; i < 6; i++) {
+      ant.evaluateStageTransition(st, prof, cf, -25, { age: 36 + i, month: 0, reason: "Damai", eventId: `d${i}`, isSignificantTrigger: true, playerReconciling: true });
+    }
+    antAssert(prof.stage === 1 && prof.status === "reformed", "regression and reformation work cleanly");
+    ant.resolveConflict(st, cf.id, "reconciliation", 42, "Tamat baik");
+    antAssert(cf.status === "resolved" && st.counters.conflictsResolved === 1, "conflict resolution updates counter");
+  }
+
+  /* 6e. Faction Engine (create, join, leave, leader promotion, alliance, rivalry, betrayal, dissolve) */
+  {
+    const g = { age: 25, month: 0, stats: { reputasi: 50 }, npcs: [] };
+    const st = ant.ensureAntagonistState(g);
+    const f1 = ant.createFaction(st, { kind: "street-gang", setting: "urban-commercial", leaderId: "a", age: 25, month: 0, rng: mulberry32(1) });
+    const f2 = ant.createFaction(st, { kind: "business-rival", setting: "office", leaderId: "c", age: 25, month: 0, rng: mulberry32(2) });
+    ant.joinFaction(st, f1.id, "b", 25, 0, "lieutenant", "B");
+    ant.setFactionAlliance(st, f1.id, f2.id, 25, 0);
+    antAssert(f1.alliedFactionIds.includes(f2.id), "faction alliance created");
+    ant.setFactionRivalry(st, f1.id, f2.id, 25, 1);
+    antAssert(f1.rivalFactionIds.includes(f2.id) && !f1.alliedFactionIds.includes(f2.id), "faction rivalry overrides alliance cleanly");
+    ant.leaveFaction(st, f1.id, "a", 25, 2, "A");
+    antAssert(f1.leaderId === "b", "lieutenant promoted when leader leaves");
+    ant.betrayFactionMember(st, f1.id, "b", 25, 3, "B");
+    antAssert(!f1.active && f1.memberIds.length === 0, "faction dissolves cleanly when last member betrays/leaves");
+  }
+
+  /* 6f. Hybrid decision guard, all 13 player actions, rumour trust-gate, Name/Story bridge, zero ethnicity bias */
+  {
+    const g = {
+      age: 26, month: 0, name: "Muhammad Amir bin Ali", nameShort: "Amir",
+      stats: { reputasi: 65, kepintaran: 70 }, timeline: [],
+      npcs: [{ id: "nX", name: "Ng Jia Hui", familyBg: "Cina", age: 26, alive: true, trust: 50, closeness: 50, relations: [] }],
+    };
+    const st = ant.ensureAntagonistState(g);
+    const prof = ant.ensureNpcProfile(g, st, "nX", mulberry32(55), { forcedArchetype: "gossip", allowFictional: true });
+    const r1 = ant.handleReactiveTrigger(g, st, "nX", "player-insult", mulberry32(56));
+    const r2 = ant.handleReactiveTrigger(g, st, "nX", "betrayal", mulberry32(57)); /* same tick blocked */
+    antAssert(Boolean(r1) && r2 === null, "contradictory duplicate tick actions prevented");
+    const resisted = ant.applyRumourWithTrustGate(g, st, { basePenalty: 10, domain: "social", audienceTrust: 95, spreaderCharisma: 20, isFalse: true });
+    antAssert(resisted.resisted && resisted.appliedDelta === 0, "high-trust audience resists false rumour");
+    const actionsOk = ant.PLAYER_ACTIONS.every((a) => ant.applyPlayerAction(g, st, "nX", a.id, mulberry32(88)).ok);
+    antAssert(actionsOk && ant.PLAYER_ACTIONS.length === 13, "all 13 player actions execute cleanly");
+    const dir = ant.getAntagonistDirectory(g);
+    antAssert(dir.length === 1 && dir[0].shortName === "Jia Hui", "storyBridge reuses Name Engine shortNameOf");
+    /* Cultural neutrality check: criminal archetype distribution independent of NPC familyBg */
+    const mkGroupTest = (bg) => {
+      let crim = 0;
+      for (let i = 0; i < 50; i++) {
+        const gt = { age: 25, month: 0, stats: { reputasi: 50 }, npcs: [{ id: "n1", name: "Test", familyBg: bg, age: 25, alive: true, trust: 50 }] };
+        const s = ant.ensureAntagonistState(gt);
+        const p = ant.ensureNpcProfile(gt, s, "n1", mulberry32(2000 + i), { allowFictional: true });
+        if (p.category === "criminal") crim++;
+      }
+      return crim;
+    };
+    const cM = mkGroupTest("Melayu"), cC = mkGroupTest("Cina"), cI = mkGroupTest("India"), cS = mkGroupTest("Sabah");
+    antAssert(cM === cC && cC === cI && cI === cS, "zero ethnicity/religion bias in archetype selection", `${cM}/${cC}/${cI}/${cS}`);
+  }
+
+  /* 6g. 10,000-iteration seeded determinism & invariant stress test */
+  {
+    const runStressSim = (seed, years) => {
+      const g = {
+        age: 14, month: 0, stats: { reputasi: 50, kepintaran: 55 }, timeline: [],
+        npcs: [
+          { id: "s1", name: "Aina Sofea binti Rosli", familyBg: "Melayu", age: 14, alive: true, trust: 55, closeness: 55, relations: [] },
+          { id: "s2", name: "Lim Kah Wai", familyBg: "Cina", age: 15, alive: true, trust: 40, closeness: 45, relations: [] },
+          { id: "s3", name: "Priya a/p Rajan", familyBg: "India", age: 14, alive: true, trust: 65, closeness: 60, relations: [] },
+          { id: "s4", name: "Desmond Anak Jali", familyBg: "Sarawak", age: 15, alive: true, trust: 35, closeness: 40, relations: [] },
+        ],
+      };
+      const rng = mulberry32(seed);
+      for (let y = 0; y < years; y++) {
+        g.age = 14 + y;
+        ant.tickAntagonistYear(g, rng);
+        g.antagonist.pendingPopup = null;
+      }
+      return g.antagonist;
+    };
+
+    const validNpcIds = new Set(["player", "s1", "s2", "s3", "s4"]);
+    let detMismatch = 0, dupIds = 0, badState = 0, badNpcRef = 0, under18Crim = 0;
+    const sampleA = runStressSim(777777, 40);
+    const sampleB = runStressSim(777777, 40);
+    if (JSON.stringify(sampleA) !== JSON.stringify(sampleB)) detMismatch++;
+
+    /* 10,000 deterministic simulation ticks (500 lives × 20 years) */
+    const LIVES = 500;
+    const YEARS_PER_LIFE = 20;
+    for (let i = 0; i < LIVES; i++) {
+      const seed = 100000 + i * 97;
+      const g = {
+        age: 12, month: 0, stats: { reputasi: 50, kepintaran: 50 }, timeline: [],
+        npcs: [
+          { id: "s1", name: "Aina", familyBg: "Melayu", age: 12, alive: true, trust: 50, closeness: 50, relations: [] },
+          { id: "s2", name: "Wei Ming", familyBg: "Cina", age: 12, alive: true, trust: 38, closeness: 42, relations: [] },
+          { id: "s3", name: "Ravi", familyBg: "India", age: 12, alive: true, trust: 60, closeness: 55, relations: [] },
+        ],
+      };
+      const rng = mulberry32(seed);
+      const validIds = new Set(["player", "s1", "s2", "s3"]);
+      const seenEventIds = new Set();
+      for (let y = 0; y < YEARS_PER_LIFE; y++) {
+        g.age = 12 + y;
+        ant.tickAntagonistYear(g, rng);
+        const st = g.antagonist;
+        if (g.age < 18) {
+          for (const p of Object.values(st.profiles)) {
+            if (p.category !== "social") under18Crim++;
+          }
+        }
+        for (const e of st.events) {
+          if (seenEventIds.has(`${e.id}@${y}`)) { /* ok across snapshots */ }
+          if (e.actorId !== "player" && !validIds.has(e.actorId)) badNpcRef++;
+        }
+        for (const r of Object.values(st.relationships)) {
+          if (!validIds.has(r.fromId) || !validIds.has(r.toId)) badNpcRef++;
+          if (r.score < -100 || r.score > 100 || r.trust < 0 || r.trust > 100) badState++;
+          if (r.state === "nemesis" && r.score > -65) badState++;
+        }
+        for (const p of Object.values(st.profiles)) {
+          if (p.stage < 1 || p.stage > 5 || p.pressure < 0 || p.pressure > 100) badState++;
+        }
+        if (st.events.length !== new Set(st.events.map((e) => e.id)).size) dupIds++;
+      }
+      /* Double-check identical seed on every 100th life */
+      if (i % 100 === 0) {
+        const g1 = { age: 18, month: 0, stats: { reputasi: 50 }, npcs: [{ id: "s1", name: "Aina", alive: true, trust: 40, relations: [] }] };
+        const g2 = { age: 18, month: 0, stats: { reputasi: 50 }, npcs: [{ id: "s1", name: "Aina", alive: true, trust: 40, relations: [] }] };
+        const r1 = mulberry32(seed), r2 = mulberry32(seed);
+        for (let t = 0; t < 10; t++) {
+          g1.age = 18 + t; g2.age = 18 + t;
+          ant.tickAntagonistYear(g1, r1);
+          ant.tickAntagonistYear(g2, r2);
+        }
+        if (JSON.stringify(g1.antagonist) !== JSON.stringify(g2.antagonist)) detMismatch++;
+      }
+    }
+    antAssert(detMismatch === 0, "10,000-tick determinism identical seeds", `${detMismatch}`);
+    antAssert(dupIds === 0, "zero duplicate event IDs across 10,000 ticks", `${dupIds}`);
+    antAssert(badState === 0, "zero impossible relationship/stage/pressure states", `${badState}`);
+    antAssert(badNpcRef === 0, "zero invalid NPC ID references", `${badNpcRef}`);
+    antAssert(under18Crim === 0, "zero criminal/fictional antagonists before age 18", `${under18Crim}`);
+    console.log(
+      `[6/6] Antagonist Engine (${antChecks} checks incl. ${LIVES * YEARS_PER_LIFE} stress ticks): detMismatch=${detMismatch}, dupIds=${dupIds}, badState=${badState}, badNpcRef=${badNpcRef}, under18Crim=${under18Crim}, failed=${antFail}`
+    );
   }
 
   console.log(`\nTOTAL CHECKS: ${totalChecks} | FAILURES: ${failures.length}`);

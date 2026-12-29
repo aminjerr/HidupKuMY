@@ -41,6 +41,14 @@ import { runEngineTestSuite } from "./engine/testSuite";
    APP_VERSION kekal 3.4.36 supaya audit-200-3-4-36 yang sudah complete
    200/200 tidak dijalan semula dan save lama kekal serasi. */
 import { tickHseYear, type HseState } from "./engine/hse";
+import {
+  applyPlayerAction as applyAntagonistAction,
+  ensureAntagonistState,
+  tickAntagonistYear,
+  type AntagonistState,
+  type PlayerAntagonistAction,
+} from "./engine/antagonist";
+import AntagonistPanel from "./components/AntagonistPanel";
 import { dueStoryPopup, recordStoryChoice } from "./engine/storyEngine";
 /* 3.4.17 Batch F: engine/economy.ts pemilik priceIndex/inflasi */
 import { defaultEconomyState, repairEconomyFields, priceIndexOf,
@@ -204,29 +212,6 @@ function BrandMark({className}:{className:string}) {
 }
 function BrandWordmark({className}:{className:string}) {
   return <ClayLogo className={className}/>;
-}
-/* 3.4.29: logo tabung simpanan — silinder tin/buluh dengan lubang
-   slot syiling di atas dan sekeping syiling emas, gaya bersih ikut
-   warna UI (ungu + emas, kontra dengan UMUR hijau). Diguna dalam kad Aset dan ikon
-   navigasi bawah Aset; terima prop size macam ikon Lucide. */
-function TabungIcon({size=48,className}:{size?:number;className?:string}) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 64 64" fill="none"
-      aria-hidden className={className} role="presentation">
-      {/* syiling */}
-      <circle cx="32" cy="11" r="8" fill="#f2b705" stroke="#b97e04" strokeWidth="2"/>
-      <circle cx="32" cy="11" r="4.2" fill="none" stroke="#b97e04" strokeWidth="1.6"/>
-      {/* badan silinder tabung — ungu pekat supaya jelas atas bulatan ungu pastel */}
-      <path d="M12 26v22a20 6.5 0 0 0 40 0V26" fill="#7C5CBF" stroke="#3D2A5C" strokeWidth="2"/>
-      {/* jalur buluh/tin menegak */}
-      <path d="M21.5 31v20.5M32 32.5v22M42.5 31v20.5" stroke="rgba(255,255,255,0.42)" strokeWidth="2.4" strokeLinecap="round"/>
-      {/* gelang bawah */}
-      <path d="M12.4 44.5a20 6.5 0 0 0 39.2 0" fill="none" stroke="#3D2A5C" strokeWidth="1.6" opacity="0.45"/>
-      {/* penutup atas + lubang slot */}
-      <ellipse cx="32" cy="26" rx="20" ry="6.5" fill="#9B7EDE" stroke="#3D2A5C" strokeWidth="2"/>
-      <rect x="23.5" y="24.4" width="17" height="3.2" rx="1.6" fill="#3D2A5C"/>
-    </svg>
-  );
 }
 
 /* ============================== DATA ============================== */
@@ -765,6 +750,7 @@ type Game = {
   /* HSE v1.0: pilihan — save lama tanpa field ini disanitasi
      ensureHseState semasa migration/tick, tiada field lama dibuang */
   hse?:HseState;
+  antagonist?:AntagonistState;
 };
 
 const clamp = (n:number) => Math.max(0, Math.min(100, Math.round(n)));
@@ -4652,6 +4638,10 @@ function tickWorldYear /* audit story: tick dunia tahunan */(g:Game):string|null
      berasingan terbitan rngState — kebarangkalian gameplay sedia ada
      tidak berubah. */
   tickHseYear(g,mulberry32(((g.rngState||g.seed||1)^0x485345^(g.age*97))>>>0));
+  /* Antagonist Engine v1: jalankan simulasi antagonis hibrid (autonomi +
+     reaktif) menggunakan sub-stream RNG berasingan supaya RNG teras tidak
+     terusik. Idempotent ikut umur. */
+  tickAntagonistYear(g,mulberry32(((g.rngState||g.seed||1)^0x414E5441^(g.age*131))>>>0));
   const note=concreteWorldNoteForPlayer(g,ticked.note); const election=ticked.election;
   w.lastTickAge=g.age;
   /* kesan hidup pemain yang jelas, kecil dan tidak runtuhkan statistik */
@@ -17258,6 +17248,7 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
   const [deathCardOpen, setDeathCardOpen] = useState<boolean|null>(null);
   const [summaryChosen, setSummaryChosen] = useState(false);
   const [selectedNpcId, setSelectedNpcId] = useState<string|null>(null);
+  const [hubunganTab, setHubunganTab] = useState<"keluarga"|"antagonis">("keluarga");
   /* 3.4.12: kad profil tekan avatar — overlay berasingan di atas
      panel/skrin semasa, jadi tutup kembali seperti asal. */
   const [profileTarget, setProfileTarget] = useState<ProfileTarget|null>(null);
@@ -19084,7 +19075,7 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
       </header>
 
       {/* 2 · strip profil */}
-      <div className="game-profile clay-card mx-3 mt-1 grid min-w-0 grid-cols-[56px_minmax(0,1fr)_minmax(0,104px)] items-center gap-2 px-3 py-2.5"
+      <div className="game-profile clay-card mx-3 mt-1 grid min-w-0 grid-cols-[56px_minmax(0,1fr)_auto] items-center gap-2 px-3 py-2.5"
         style={{gridRow:2}}>
         <button data-sound="none" onClick={()=>setPanel("profil")} aria-label={`Profil ${game.name}`}
           className="clay-btn relative flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-full"
@@ -19110,7 +19101,7 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
             Level {Math.floor(game.age/10)+1} 🏆
           </span>
         </div>
-        <div className="min-w-0 text-right">
+        <div className="profile-money shrink-0 text-right">
           {(() => {
             /* 3.4.25: baki bank sentiasa ditunjuk; hutang dan PTPTN
                baris berasingan, tidak ganti baki bank. Perubahan
@@ -19126,22 +19117,22 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
                 title={`${moneyLabel(game)}: ${text}`}
                 aria-label={`${moneyLabel(game)} ${text}`}
                 style={{color:"var(--blue)",
-                  fontSize:text.length>10?"13px":text.length>8?"15px":"18px"}}>{text}</p>
-              <p className="mt-1 whitespace-nowrap text-[12px] font-bold" style={{color:"var(--muted)"}}>
+                  fontSize:text.length>10?"13px":text.length>8?"15px":"17px"}}>{text}</p>
+              <p className="profile-money-meta mt-1 whitespace-nowrap text-[12px] font-bold" style={{color:"var(--muted)"}}>
                 {moneyLabel(game)}
               </p>
               {game.age>=7 && monthly && (
-                <p className="mt-0.5 whitespace-nowrap text-[12px] font-bold tabular-nums"
+                <p className="profile-money-meta mt-0.5 whitespace-nowrap text-[12px] font-bold tabular-nums"
                   style={{color:monthly.cashChange>=0?"var(--emerald)":"var(--danger)"}}>
                   {(monthly.cashChange>=0?"+":"−")+rm(Math.abs(monthly.cashChange))} bulan ni
                 </p>)}
               {game.age>=18 && personal>0 && (
-                <p className="mt-0.5 whitespace-nowrap text-[12px] font-bold tabular-nums"
+                <p className="profile-money-meta mt-0.5 whitespace-nowrap text-[12px] font-bold tabular-nums"
                   style={{color:"var(--danger)"}}>
                   Hutang {rm(personal)}
                 </p>)}
               {game.age>=18 && ptptn>0 && game.tookPtptn && (
-                <p className="mt-0.5 whitespace-nowrap text-[12px] font-bold tabular-nums"
+                <p className="profile-money-meta mt-0.5 whitespace-nowrap text-[12px] font-bold tabular-nums"
                   style={{color:"var(--danger)"}}>
                   PTPTN {rm(ptptn)}
                 </p>)}
@@ -19166,11 +19157,11 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
           ]).map(s=>{
             const Icon=s.icon;
             return (
-              <div key={s.label} className="grid h-[27px] grid-cols-[92px_18px_minmax(0,1fr)_62px] items-center gap-2">
+              <div key={s.label} className="grid h-[27px] grid-cols-[92px_18px_minmax(0,1fr)_minmax(62px,auto)] items-center gap-2">
                 <span className="font-clay text-right text-[12px] font-bold leading-none">{s.label}</span>
                 <Icon size={16} style={{color:s.color}}/>
                 <SegmentedBar value={s.v} color={s.color}/>
-                <span className="font-clay truncate text-right text-[12px] font-bold tabular-nums">{s.text}</span>
+                <span className="font-clay whitespace-nowrap text-right text-[12px] font-bold tabular-nums">{s.text}</span>
               </div>
             );
           })}
@@ -19186,10 +19177,38 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
           <h2 className="flex items-center gap-2 text-lg font-extrabold"><Users size={19} style={{color:"var(--blue)"}}/> Hubungan</h2>
           <button onClick={()=>setPanel(null)} aria-label="Tutup" className="flex h-9 w-9 items-center justify-center rounded-full active:scale-95" style={{background:"var(--surface2)",border:"1.5px solid var(--line)"}}><X size={18}/></button>
         </div>
-        {/* 3.4.9: panel Hubungan keluarga sahaja — tiada tab
-            Manusia/Haiwan/Organisasi/Mesin, tiada entri bukan
-            keluarga. Data NPC/kawan/logik cerita tidak disentuh. */}
-        <>
+        <div className="mt-3 grid grid-cols-2 gap-1.5 rounded-2xl p-1" style={{background:"var(--surface2)",border:"1.5px solid var(--line)"}}>
+          {([["keluarga","Keluarga"],["antagonis",`Antagonis${game.antagonist?` (${Object.keys(game.antagonist.profiles).length})`:""}`]] as const).map(([id,label])=>(
+            <button key={id} onClick={()=>setHubunganTab(id)}
+              className="min-h-[38px] rounded-xl text-xs font-extrabold active:scale-95"
+              style={{background:hubunganTab===id?"#fff":"transparent",
+                color:hubunganTab===id?"var(--navy)":"var(--muted)",
+                boxShadow:hubunganTab===id?"0 1px 2px rgba(0,0,0,0.06)":"none"}}>
+              {label}
+            </button>
+          ))}
+        </div>
+        {hubunganTab==="antagonis" ? (
+          <AntagonistPanel
+            game={game}
+            onAction={(npcId:string, action:PlayerAntagonistAction)=>{
+              const next=clone(game) as Game;
+              const state=ensureAntagonistState(next);
+              const rng=mulberry32(((next.rngState||next.seed||1)^0x414E5442^(state.counters.events*73))>>>0);
+              const res=applyAntagonistAction(next,state,npcId,action,rng);
+              setGame(next);
+              return res.message;
+            }}
+            onDismissPopup={()=>{
+              setGame(prev=>{
+                if (!prev || !prev.antagonist?.pendingPopup) return prev;
+                const next=clone(prev) as Game;
+                if (next.antagonist) next.antagonist.pendingPopup=null;
+                return next;
+              });
+            }}
+          />
+        ) : (<>
         {(()=>{ const cur=currentPartner(game); if (!cur) return null;
           const p=cur.npc; const conflict=partnerConflictOf(game);
           const lastLog=typeof game.flags.pasangan_log_terakhir==="string"
@@ -19378,7 +19397,7 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
           </p>
         )}
           </>); })()}
-        </>
+        </>)}
         <button onClick={()=>setPanel(null)} className="mt-4 w-full rounded-2xl py-3.5 text-sm font-extrabold text-white active:scale-[0.98]" style={{background:"var(--blue)"}}>Tutup</button>
         </div>
        </div>
@@ -19508,18 +19527,18 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
       <nav aria-label="Navigasi utama" className="game-nav clay-dock relative z-20 mx-3 h-[76px] min-w-0" style={{gridRow:5}}>
         <div className="grid h-full grid-cols-5">
           {([
-            {id:"stage" as const, label:stageLabel(game), icon:game.age<3?Baby:game.age<=17?School:game.studying?GraduationCap:Briefcase, bg:"#F4978E"},
-            {id:"aset" as const, label:"Aset", icon:TabungIcon, bg:"#C3A6E8"},
+            {id:"stage" as const, label:stageLabel(game), icon:game.age<3?Baby:game.age<=17?School:game.studying?GraduationCap:Briefcase, bg:"#F4978E", color:"#fff"},
+            {id:"aset" as const, label:"Aset", icon:Wallet, bg:"#C3A6E8", color:"#fff"},
             null,
-            {id:"hubungan" as const, label:"Hubungan", icon:Heart, bg:"#F6D55C"},
-            {id:"aktiviti" as const, label:"Aktiviti", icon:MoreHorizontal, bg:"#A0C4FF"},
+            {id:"hubungan" as const, label:"Hubungan", icon:Heart, bg:"#F6D55C", color:"#fff"},
+            {id:"aktiviti" as const, label:"Aktiviti", icon:MoreHorizontal, bg:"#A0C4FF", color:"#fff"},
           ]).map((t,i)=> t===null ? <span key={i}/> : (
             <button key={t.id} onClick={()=>setPanel(panel===t.id?null:t.id)}
               aria-label={t.label} aria-pressed={panel===t.id}
               className="flex min-h-[44px] min-w-0 flex-col items-center justify-center gap-1 rounded-[22px] px-0.5"
               style={{background:panel===t.id?"#E4F0E9":"transparent"}}>
               <span className="flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-full"
-                style={{background:t.bg,color:t.bg==="#F6D55C"?"#4A3F35":"#fff",boxShadow:"0 3px 0 rgba(108,92,74,.35)"}}>
+                style={{background:t.bg,color:t.color,boxShadow:"0 3px 0 rgba(108,92,74,.35)"}}>
                 <t.icon size={20}/>
               </span>
               <span className="font-clay max-w-full truncate whitespace-nowrap text-[11px] font-bold leading-none" style={{color:"#4A3F35"}}>{t.label}</span>
@@ -19562,25 +19581,13 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
           </div>
           {panel==="aset" && game.age<7 && (
             <div className="mt-3 text-center">
-              <div className="flex justify-center" aria-hidden>
-                <span className="flex h-[84px] w-[84px] items-center justify-center rounded-full"
-                  style={{background:"linear-gradient(180deg,#D8C2F2,#C3A6E8)",border:"3px solid #E7DBFA",borderBottom:"6px solid #8E6CC8",boxShadow:"0 8px 18px -6px rgba(124,92,191,.55),inset 0 3px 6px rgba(255,255,255,.65)"}}>
-                  <TabungIcon size={56}/>
-                </span>
-              </div>
-              <p className="mt-3 text-[15px] leading-relaxed">Kau belum ada aset. Makan, pakaian dan penjagaan kau ditanggung Mak dan Ayah.</p>
+              <p className="text-[15px] leading-relaxed">Kau belum ada aset. Makan, pakaian dan penjagaan kau ditanggung Mak dan Ayah.</p>
               <p className="mt-2 text-sm" style={{color:"var(--muted)"}}>Baki: {rm(Math.max(0,game.cash))}</p>
               <p className="mt-1 text-xs" style={{color:"var(--muted)"}}>Ringkasan belanja duit poket akan muncul dari umur 7 tahun.</p>
             </div>
           )}
           {panel==="aset" && game.age>=7 && (
             <>
-            <div className="mt-3 flex justify-center" aria-hidden>
-              <span className="flex h-[84px] w-[84px] items-center justify-center rounded-full"
-                style={{background:"linear-gradient(180deg,#D8C2F2,#C3A6E8)",border:"3px solid #E7DBFA",borderBottom:"6px solid #8E6CC8",boxShadow:"0 8px 18px -6px rgba(124,92,191,.55),inset 0 3px 6px rgba(255,255,255,.65)"}}>
-                <TabungIcon size={56}/>
-              </span>
-            </div>
             <ul className="mt-3 space-y-1.5 text-sm">
               {assetRows(game).map(([k,v])=>(
                 <li key={k} className="flex justify-between gap-3 rounded-xl px-3 py-2.5" style={{background:"var(--surface2)",border:"1px solid var(--line)"}}>
@@ -20017,30 +20024,30 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
             <SoundPills sfxOn={sfxOn} bgmOn={bgmOn} onToggleSfx={toggleSfx} onToggleBgm={toggleBgm}/>
           </div>
           <h3 className="font-clay mt-5 text-[12px] font-bold tracking-[0.18em]" style={{color:"var(--muted)"}}>UJI BUNYI</h3>
-          <div className="mt-2 space-y-2">
+          <div className="mt-2 grid grid-cols-2 gap-2.5">
             {([
               ["🫧","Bubble Pop","Butang & pop",()=>ClayAudio.playBubblePop()],
               ["🪵","Woodblock","Ketuk navigasi",()=>ClayAudio.playWoodblock()],
               ["📄","Paper Flip","Buka kad",()=>ClayAudio.playPaperFlip()],
               ["🪙","Coin Plink","Duit & pilihan",()=>ClayAudio.playCoinPlink()],
               ["🎹","Rhodes Age","Tekan butang UMUR",()=>ClayAudio.playRhodesAge(true)],
-            ] as [string,string,string,()=>void][]).map(([icon,label,sub,play])=>(
-              <div key={label} className="flex items-center gap-3 rounded-[20px] px-3.5 py-2.5"
-                style={{background:"#FBF8F2",border:"2px solid #fff",boxShadow:"0 3px 0 #E5DCCB"}}>
-                <span aria-hidden className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-xl"
-                  style={{background:"#FFF3BE",boxShadow:"0 2px 0 #E8CF7A"}}>{icon}</span>
-                <span className="min-w-0 flex-1">
-                  <span className="font-clay block text-[15px] font-bold leading-tight">{label}</span>
-                  <span className="block text-[12px] leading-snug" style={{color:"var(--muted)"}}>{sub}</span>
-                </span>
-                <button type="button" data-sound="none" aria-label={`Main bunyi ${label}`}
+            ] as [string,string,string,()=>void][]).map(([icon,label,sub,play], idx, arr)=>{
+              const isLastOdd = idx === arr.length - 1 && arr.length % 2 === 1;
+              return (
+                <button key={label} type="button" data-sound="none" aria-label={`Main bunyi ${label}`}
                   onClick={()=>{ if(!sfxOn){ setSfxOn(true); ClayAudio.sfxOn=true; }
                     ClayAudio.markHandled(); play(); }}
-                  className="clay-btn clay-sage flex h-11 w-11 shrink-0 items-center justify-center rounded-full">
-                  <Play size={18}/>
+                  className={`flex min-h-[58px] w-full items-center gap-2 rounded-[20px] px-2.5 py-2.5 text-left transition-transform duration-150 active:scale-[0.98] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E9276] ${isLastOdd ? "col-span-2 justify-center" : ""}`}
+                  style={{background:"#FBF8F2",border:"2px solid #fff",boxShadow:"0 3px 0 #E5DCCB"}}>
+                  <span aria-hidden className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-base"
+                    style={{background:"#FFF3BE",boxShadow:"0 2px 0 #E8CF7A"}}>{icon}</span>
+                  <span className={isLastOdd ? "text-left" : "min-w-0 flex-1"}>
+                    <span className="font-clay block text-[13.5px] font-bold leading-tight">{label}</span>
+                    <span className="block text-[11px] leading-snug" style={{color:"var(--muted)"}}>{sub}</span>
+                  </span>
                 </button>
-              </div>
-            ))}
+              );
+            })}
           </div>
           <p className="mt-3 text-center text-[12px] leading-relaxed" style={{color:"var(--muted)"}}>Semua bunyi dijana terus dalam app — tiada fail audio.</p>
           <div className="clay-perforation mt-4 pt-4">
@@ -20851,6 +20858,11 @@ export function createEnginePipeline() {
       NAMA_KUMPULAN,
       MUSLIM_GIVEN_M,
       SIKH_GIVEN_M,
+    },
+    antagonistEngine: {
+      ensureAntagonistState,
+      tickAntagonistYear,
+      applyPlayerAction: applyAntagonistAction,
     },
   };
 }
