@@ -12,6 +12,8 @@
    key, dan ayat tidak sesekali menulis authoritative state; semua
    outcome dikira peraturan di sini + applyEffects sedia ada. */
 
+import { shortNameOf } from "./names";
+
 export type StoryCategory = "personal" | "npc" | "family" | "community" | "national";
 export const STORY_CATEGORIES: StoryCategory[] =
   ["personal", "npc", "family", "community", "national"];
@@ -697,7 +699,7 @@ function participantName(g: any, id: string): string {
   if (id === "father") return "Ayah";
   if (id === "friend") return String(g.friendShort || "kawan rapat kau");
   const n = npcById(g, id);
-  return n ? String(n.name).split(" ")[0] : "dia";
+  return n ? shortNameOf(String(n.name || ""), n.familyBg) || "dia" : "dia";
 }
 /* Semakan konteks penuh sebelum story bermula: umur/life stage,
    peserta hidup & tidak left, hubungan, pekerjaan/kewangan/lokasi

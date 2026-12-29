@@ -13,6 +13,7 @@ import { ageSevenContinuityOk, educationStageForAge, narrativeChildhoodEligible 
 import { ENGINE_VERSION } from "./migration";
 import { runHseTests } from "./hse";
 import { runStoryTests } from "./storyEngine";
+import { validatePlayerName, shortNameOf, parsePersonNameCore } from "./names";
 
 export type EnginePipeline = {
   newGame: (...args: any[]) => any;
@@ -277,5 +278,52 @@ export function runEngineTestSuite(p: EnginePipeline): EngineTestResult[] {
      duplicate/similarity, branching, unresolved, NPC-driven dan
      long-term coherence merentas 12 seed — modul sebenar. */
   for (const t of runStoryTests()) push(t.name, t.violations, t.detail);
+  { /* Name Engine & save/load family preservation on real pipeline */
+    let v = 0;
+    const sampleNames = [
+      { asal: "Melayu", manual: "Siti Nurhaliza", expectedShort: "Siti" },
+      { asal: "Cina", manual: "Tan Wei Ming", expectedShort: "Wei Ming" },
+      { asal: "Cina", manual: "David Tan", expectedShort: "David" },
+      { asal: "India", manual: "Priya a/p Rajan", expectedShort: "Priya" },
+      { asal: "Sabah", manual: "Dayang Nurul", expectedShort: "Dayang" },
+      { asal: "Cina", manual: "Abdul Rahman bin Boon Huat", expectedShort: "Abdul Rahman" },
+    ];
+    for (const s of sampleNames) {
+      const check = validatePlayerName(s.manual);
+      if (!check.valid || check.normalized !== s.manual) v++;
+      const g = p.newGame(s.manual, "Perempuan", "Selangor", "M40", 25,
+        s.asal, undefined, "Petaling", { rngSeed: 551122, seed: 551122, rngState: 551122 });
+      const snap = JSON.parse(JSON.stringify(g));
+      if (snap.name !== s.manual) v++;
+      if (shortNameOf(snap.name, s.asal) !== s.expectedShort) v++;
+      const loaded = p.migrateSave(JSON.parse(JSON.stringify(snap)));
+      if (loaded.name !== snap.name) v++;
+      if (loaded.nameShort !== snap.nameShort) v++;
+      if (loaded.mother?.name !== snap.mother?.name) v++;
+      if (loaded.father?.name !== snap.father?.name) v++;
+      if (loaded.friend?.name !== snap.friend?.name) v++;
+      if ((loaded.npcs || []).length !== (snap.npcs || []).length) v++;
+      for (const origNpc of snap.npcs || []) {
+        const after = (loaded.npcs || []).find((n: any) => n.id === origNpc.id);
+        if (!after || after.name !== origNpc.name) v++;
+      }
+      if (loaded.rngSeed !== snap.rngSeed || loaded.rngState !== snap.rngState) v++;
+    }
+    /* legacy save missing nameShort backfills safely without altering stored names */
+    const legacy = JSON.parse(JSON.stringify(
+      p.newGame("Tan Wei Ming", "Lelaki", "Pulau Pinang", "M40", 30,
+        "Cina", undefined, "George Town", { rngSeed: 884422, seed: 884422, rngState: 884422 })
+    ));
+    legacy.version = "3.0.1";
+    delete legacy.nameShort;
+    const origMother = legacy.mother.name, origFather = legacy.father.name;
+    const migrated = p.migrateSave(legacy);
+    if (migrated.name !== "Tan Wei Ming" || migrated.nameShort !== "Wei Ming") v++;
+    if (migrated.mother.name !== origMother || migrated.father.name !== origFather) v++;
+    const parsedChinese = parsePersonNameCore("Ng Jia Hui");
+    if (parsedChinese.surname !== "Ng" || parsedChinese.given !== "Jia Hui") v++;
+    push("Name Engine: pengekalan rekod keluarga, nama manual, nameShort & RNG merentas save/load",
+      v, `${sampleNames.length} kes manual + migrasi save lama`);
+  }
   return tests;
 }

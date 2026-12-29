@@ -47,6 +47,17 @@ import { defaultEconomyState, repairEconomyFields, priceIndexOf,
   scaleMoney, tickEconomyYear, salaryInflationAdjustment,
   investmentReturnRate, type EconomyState } from "./engine/economy";
 import { debtFamilyCapFor } from "./engine/finance";
+import {
+  SABAH_SURNAMES,
+  composePersonNameCore,
+  defaultConnectorFor,
+  isAwkwardNameCombo,
+  normalizeNameInput,
+  parsePersonNameCore,
+  shortNameOf,
+  validatePlayerName,
+  type ParsedPersonName,
+} from "./engine/names";
 import { ClayAudio, ClayLogo, ClayAvatar, SegmentedBar, SoundPills, ClayToast } from "./clay";
 import { localRecordsApi } from "./recordsLocal";
 
@@ -289,10 +300,6 @@ const GIVEN_PAIRS: Record<NamaKumpulan,[string,string][]> = {
   Sarawak:[["Desmond","Sylvia"],["Johan","Priscilla"],["Ricky","Vanessa"],
     ["Allan","Marilyn"],["Freddy","Diana"],["Stanley","Stephanie"]],
 };
-function givenFor(group:NamaKumpulan, gender:string, idx:number):string {
-  const pairs = GIVEN_PAIRS[group];
-  return pairs[idx % pairs.length][gender==="Lelaki"?0:1];
-}
 function nameGenderMismatch(group:NamaKumpulan, gender:string, given:string):boolean {
   const pairs = GIVEN_PAIRS[group];
   const inMale = pairs.some(p=>p[0]===given), inFemale = pairs.some(p=>p[1]===given);
@@ -310,22 +317,12 @@ function nameGenderMismatch(group:NamaKumpulan, gender:string, given:string):boo
    Resample guna rng yang diberi (seed sama → nama sama), dengan
    fallback imbas kolam supaya tidak tersangkut. */
 const nameKey = (s:string) => String(s||"").trim().toLowerCase().replace(/\s+/g," ");
-type ParsedName = {given:string; patronymic:string; surname:string; connector:string};
+type ParsedName = ParsedPersonName;
 function parsePersonName(full:string, group?:string):ParsedName {
-  const clean = String(full||"").trim().replace(/\s+/g," ");
-  const m = /^(.+?)\s+(bin|binti|a\/l|a\/p|Anak|ak)\s+(.+)$/i.exec(clean);
-  if (m) return {given:m[1].trim(), patronymic:m[3].trim(), surname:"", connector:m[2]};
-  const tokens = clean.split(" ").filter(Boolean);
-  if (tokens.length>1 && (group==="Cina"
-      || ["Tan","Lim","Chong","Wong","Lee","Lau"].includes(tokens[0])))
-    return {given:tokens.slice(1).join(" "), patronymic:"", surname:tokens[0], connector:""};
-  if (tokens.length>1 && group==="Sabah")
-    return {given:tokens.slice(0,-1).join(" "), patronymic:"",
-      surname:tokens[tokens.length-1], connector:""};
-  return {given:clean, patronymic:"", surname:"", connector:""};
+  return parsePersonNameCore(full, group);
 }
 function givenPartOf(full:string, group?:string):string {
-  return parsePersonName(full,group).given;
+  return parsePersonNameCore(full, group).given;
 }
 function reserveNames(forbidden:Set<string>, ...names:(string|undefined|null)[]){
   for (const n of names) if (n && n.trim()) forbidden.add(nameKey(n));
@@ -353,7 +350,7 @@ function pickDistinctName(pool:string[], forbidden:Set<string>, rng:()=>number):
       const idx=(offset+k)%total;
       const head=heads[Math.floor(idx/tails.length)];
       const tail=tails[idx%tails.length];
-      if (nameKey(head)===nameKey(tail)) continue;
+      if (isAwkwardNameCombo(head, tail)) continue;
       const combo=`${head} ${tail}`;
       if (!forbidden.has(nameKey(combo))) return combo;
     }
@@ -363,17 +360,7 @@ function pickDistinctName(pool:string[], forbidden:Set<string>, rng:()=>number):
 }
 function composePersonName(group:NamaKumpulan, gender:string, given:string,
   fatherFirst:string, surname:string, religion?:Religion):string {
-  switch(group){
-    case "Melayu": return `${given} ${gender==="Lelaki"?"bin":"binti"} ${fatherFirst}`;
-    case "Cina": return `${surname} ${given}`;
-    case "India": return `${given} ${gender==="Lelaki"?"a/l":"a/p"} ${fatherFirst}`;
-    case "Sabah": return surname ? `${given} ${surname}` : `${given} ${fatherFirst}`;
-    /* ISU-05: Sarawak Muslim guna bin/binti — patronimik Anak/ak
-       hanya untuk pool nama bukan Muslim. */
-    case "Sarawak": return religion==="Islam"
-      ? `${given} ${gender==="Lelaki"?"bin":"binti"} ${fatherFirst}`
-      : `${given} Anak ${fatherFirst}`;
-  }
+  return composePersonNameCore(group, gender, given, fatherFirst, surname, religion);
 }
 function givenPoolFor(group:NamaKumpulan, religion:Religion, gender:string):string[] {
   const lelaki = gender==="Lelaki";
@@ -410,7 +397,7 @@ function motherGivenPool(group:NamaKumpulan, religion:Religion):string[] {
 }
 function surnamePool(group:NamaKumpulan):string[] {
   if (group==="Cina") return ["Tan","Lim","Chong","Wong","Lee","Lau","Ng","Teoh"];
-  if (group==="Sabah") return ["Sumin","Mojikon","Gimbang","Ontong","Bagul","Lojingon","Kimin"];
+  if (group==="Sabah") return [...SABAH_SURNAMES];
   return [];
 }
 type BuiltName = {full:string; given:string; fatherFirst:string; surname:string; patronymic:string};
@@ -422,7 +409,8 @@ function buildPersonName(group:NamaKumpulan, religion:Religion, gender:string,
     || pickDistinctName(opts.givenPool||givenPoolFor(group,religion,gender),forbidden,rng);
   reserveNames(forbidden,given);
   let fatherFirst = given, surname = "", patronymic = "";
-  if (group==="Cina" || group==="Sabah"){
+  const usePatronymic = group==="Melayu" || group==="India" || group==="Sarawak" || religion==="Islam";
+  if (!usePatronymic && (group==="Cina" || group==="Sabah")){
     surname = opts.forcedSurname
       || (opts.childOfFather && group==="Sabah" ? "" :
         pickDistinctName(surnamePool(group),forbidden,rng));
@@ -450,32 +438,7 @@ type Identity = {
   motherReligion:Religion; fatherReligion:Religion;
 };
 function childFullName(id:Pick<Identity,"fatherGroup"|"fatherFirst"|"surname"> & {religion?:Religion}, gender:string, given:string):string {
-  const lelaki = gender==="Lelaki";
-  switch(id.fatherGroup){
-    case "Melayu": return `${given} ${lelaki?"bin":"binti"} ${id.fatherFirst}`;
-    case "Cina": return `${id.surname} ${given}`;
-    case "India": return `${given} ${lelaki?"a/l":"a/p"} ${id.fatherFirst}`;
-    case "Sabah": return `${given} ${id.fatherFirst}`; /* cth Melvin Peter, ayah Peter Sumin */
-    case "Sarawak": return id.religion==="Islam"
-      ? `${given} ${lelaki?"bin":"binti"} ${id.fatherFirst}`
-      : `${given} Anak ${id.fatherFirst}`;
-  }
-}
-function parentNames(group:NamaKumpulan, religion?:Religion,
-  forbidden:Set<string>=new Set(), rng:()=>number=Math.random)
-  :{mother:string;father:string;fatherFirst:string;surname:string;religion:Religion;
-    fatherGiven:string;motherGiven:string;fatherPatronymic:string;motherPatronymic:string} {
-  const rel = religion || religionForGroup(group,rng);
-  /* Ayah dahulu, kemudian Mak — set terlarang yang sama, jadi nama
-     diberi dan patronimik kedua-duanya tidak bertembung. */
-  const father = buildPersonName(group,rel,"Lelaki",forbidden,rng,
-    {givenPool:fatherFirstPool(group,rel)});
-  const mother = buildPersonName(group,rel,"Perempuan",forbidden,rng,
-    {givenPool:motherGivenPool(group,rel)});
-  return { fatherFirst:father.given, surname:father.surname, religion:rel,
-    father:father.full, mother:mother.full,
-    fatherGiven:father.given, motherGiven:mother.given,
-    fatherPatronymic:father.patronymic, motherPatronymic:mother.patronymic };
+  return composePersonNameCore(id.fatherGroup, gender, given, id.fatherFirst, id.surname, id.religion);
 }
 
 function generateFamily(asal:AsalNama, gender:string, manualName:string,
@@ -497,15 +460,15 @@ function generateFamily(asal:AsalNama, gender:string, manualName:string,
      kedua-dua belah) dan anak. Nama manual yang ditaip pemain juga
      direserve dahulu supaya ibu bapa tidak ambil nama yang sama;
      patronimik manual, jika ada, jadi nama diberi Ayah. */
-  const manual = manualName.trim();
+  const manual = normalizeNameInput(manualName);
   const manualParsed = manual ? parsePersonName(manual,fatherGroup) : null;
   const forbidden = new Set<string>();
   if (manualParsed) reserveNames(forbidden,manualParsed.given);
   const patronymicGroup = ["Melayu","India","Sarawak"].includes(fatherGroup);
   const father = buildPersonName(fatherGroup,fatherReligion,"Lelaki",forbidden,rng,{
     givenPool:fatherFirstPool(fatherGroup,fatherReligion),
-    forcedGiven:manualParsed?.patronymic && patronymicGroup ? manualParsed.patronymic : undefined,
-    forcedSurname:manualParsed?.surname && fatherGroup==="Cina" ? manualParsed.surname : undefined,
+    forcedGiven:manualParsed?.patronymic && (patronymicGroup || fatherReligion==="Islam") ? manualParsed.patronymic : undefined,
+    forcedSurname:manualParsed?.surname && fatherGroup==="Cina" && fatherReligion!=="Islam" ? manualParsed.surname : undefined,
   });
   const mother = buildPersonName(motherGroup,motherReligion,"Perempuan",forbidden,rng,{
     givenPool:motherGivenPool(motherGroup,motherReligion),
@@ -519,11 +482,17 @@ function generateFamily(asal:AsalNama, gender:string, manualName:string,
   const given = forbidden.has(nameKey(pool[givenIdx%pool.length]))
     ? pickDistinctName(pool,forbidden,rng) : pool[givenIdx%pool.length];
   givenIdx = givenIdx % pool.length;
-  const profile = religionProfile(manual && inferReligionFromName(manual)==="Islam" ? "Islam" : religion, rng);
+  const inferredManualRel = manual ? inferReligionFromName(manual) : null;
+  const profile = religionProfile(inferredManualRel || religion, rng);
   const base = { fatherGroup, fatherFirst:father.given, surname:father.surname, religion:profile.religion };
+  let generatedFull = childFullName(base, gender, given);
+  if (fatherGroup==="Sarawak" && profile.religion!=="Islam" && rng()<0.35) {
+    generatedFull = generatedFull.replace(" Anak ", " ak ");
+  }
+  const finalPlayerName = manual || generatedFull;
   return {
-    playerName: manual || childFullName(base, gender, given),
-    playerShort: manual ? givenPartOf(manual,fatherGroup).split(" ")[0] : given.split(" ")[0],
+    playerName: finalPlayerName,
+    playerShort: shortNameOf(finalPlayerName, fatherGroup),
     given, givenIdx,
     motherName: mother.full, fatherName: father.full,
     fatherFirst: father.given, surname: father.surname,
@@ -535,12 +504,12 @@ function generateFamily(asal:AsalNama, gender:string, manualName:string,
   };
 }
 /* Tukar jantina: nama automatik dijana semula daripada ibu bapa yang sama. */
-function identityWithGender(id:Identity, gender:string):Identity {
+function identityWithGender(id:Identity, gender:string, rng:()=>number=Math.random):Identity {
   /* tukar jantina kekalkan indeks pasangan nama, tetapi langkau
      nama yang bertembung dengan Mak/Ayah/datuk kedua-dua belah */
   const forbidden = new Set<string>();
-  for (const full of [id.motherName,id.fatherName]){
-    const p = parsePersonName(full);
+  for (const [full, grp] of [[id.motherName, id.motherGroup],[id.fatherName, id.fatherGroup]] as [string,NamaKumpulan][]){
+    const p = parsePersonName(full, grp);
     reserveNames(forbidden,p.given,p.patronymic,p.surname);
   }
   reserveNames(forbidden,id.fatherFirst,id.surname);
@@ -548,9 +517,10 @@ function identityWithGender(id:Identity, gender:string):Identity {
   let idx = id.givenIdx;
   for (let i=0;i<pool.length && forbidden.has(nameKey(pool[idx%pool.length]));i++) idx++;
   const given = forbidden.has(nameKey(pool[idx%pool.length]))
-    ? pickDistinctName(pool,forbidden,Math.random) : pool[idx%pool.length];
+    ? pickDistinctName(pool,forbidden,rng) : pool[idx%pool.length];
+  const nextFull = childFullName(id, gender, given);
   return { ...id, gender, given,
-    playerName: childFullName(id, gender, given), playerShort: given.split(" ")[0] };
+    playerName: nextFull, playerShort: shortNameOf(nextFull, id.fatherGroup) };
 }
 function originStateOf(id:Pick<Identity,"motherGroup"|"fatherGroup">):string|null {
   if (id.fatherGroup==="Sabah"||id.motherGroup==="Sabah") return "Sabah";
@@ -594,14 +564,13 @@ function groupForState(state:string, rng:()=>number=Math.random):NamaKumpulan {
   for (const [group,p] of rows){ roll-=p; if (roll<=0) return group; }
   return rows[rows.length-1][0];
 }
-function randomFriendName(state?:string):{full:string; short:string; gender:string;
+function randomFriendName(state?:string, rng:()=>number=Math.random):{full:string; short:string; gender:string; group:NamaKumpulan;
   religion:Religion; religiosity:number; familyOpenness:number; practices:string[]} {
-  const gender = Math.random()<0.5 ? "Lelaki" : "Perempuan"; /* jantina dahulu */
-  const group = state ? groupForState(state) : pick(NAMA_KUMPULAN);
-  const id = generateFamily(group, gender, "");
-  return { full:group==="Sarawak"&&Math.random()<0.35
-      ? id.playerName.replace(" Anak "," ak ") : id.playerName,
-    short:id.playerShort, gender,
+  const gender = rng()<0.5 ? "Lelaki" : "Perempuan"; /* jantina dahulu */
+  const group = state ? groupForState(state, rng) : NAMA_KUMPULAN[Math.floor(rng()*NAMA_KUMPULAN.length)];
+  const id = generateFamily(group, gender, "", rng);
+  return { full:id.playerName,
+    short:id.playerShort, gender, group,
     religion:id.religion, religiosity:id.religiosity,
     familyOpenness:id.familyOpenness, practices:id.practices };
 }
@@ -1162,7 +1131,7 @@ function weightedReligion(group:NamaKumpulan, roll:number):Religion {
 function religionForGroup(group:NamaKumpulan, rng?:()=>number):Religion {
   return weightedReligion(group,(rng||Math.random)());
 }
-const MUSLIM_GIVEN_M = ["Muhammad Amir","Ahmad Danial","Mohd Faiz","Abdul Rahman","Muhammad Irfan","Syed Ahmad"];
+const MUSLIM_GIVEN_M = ["Muhammad Amir","Ahmad Danial","Mohd Faiz","Abdul Rahman","Muhammad Irfan","Ahmad Firdaus"];
 const MUSLIM_GIVEN_F = ["Nur Aisyah","Siti Fatimah","Aina Sofea","Nur Huda","Maryam","Khadijah"];
 const SIKH_GIVEN_M = ["Harpreet Singh","Jaspreet Singh","Manpreet Singh","Gurpreet Singh","Rajinder Singh","Baljit Singh"];
 const SIKH_GIVEN_F = ["Simran Kaur","Harleen Kaur","Jasleen Kaur","Manpreet Kaur","Gurleen Kaur","Rajwinder Kaur"];
@@ -1195,8 +1164,6 @@ function inferReligionFromName(name:string, group?:string):Religion|null {
   const n = ` ${name.toLowerCase()} `;
   if (/\b(bin|binti)\b/.test(n)) return "Islam";
   if (/\b(singh|kaur)\b/.test(n)) return "Sikh";
-  if (/\b(muhammad|mohd|ahmad|abdul|syed|sheikh|aisyah|fatimah|khadijah|maryam|nur| siti |aina sofea)\b/.test(n)
-      && /\b(a\/l|a\/p|bin|binti)\b/.test(n)) return "Islam";
   if (group==="Melayu") return "Islam";
   return null;
 }
@@ -2914,8 +2881,12 @@ function familyNpcNameOpts(g:Game, relation:string, gender:string,
   if (relation==="Cucu"){
     const son=(g.npcs||[]).find(n=>n.relationToPlayer==="Anak"
       && n.gender==="Lelaki" && npcActive(n) && n.age>=18);
-    if (son) return {group:groups.father, forbidden,
-      forcedPatronymic:givenPartOf(son.name,groups.father)};
+    if (son){
+      const sp=parsePersonName(son.name,groups.father);
+      return {group:groups.father, forbidden,
+        forcedPatronymic:sp.given||undefined,
+        forcedSurname:groups.father==="Cina" && sp.surname ? sp.surname : undefined};
+    }
     return {group:groups.father, forbidden};
   }
   if (relation==="Adik-beradik"){
@@ -9519,7 +9490,7 @@ function familyReactionText(g:Game, cand:Character):string {
   return "Keluarga agak bantah sebab risau, jadi perbualan tu perlahan dan penuh air mata.";
 }
 function agamaBincangEvent(g:Game, cand:Character):PendingEvent {
-  const first = cand.name.split(" ")[0];
+  const first = shortNameOf(cand.name, cand.familyBg);
   const playerMuslim = g.religion==="Islam";
   const mula = (label:string,outcome:string):Choice => ({label,outcome,
     eff:{stats:{kebahagiaan:1,disiplin:2},
@@ -9551,7 +9522,7 @@ function pasanganSeriusEvent(g:Game):PendingEvent|null {
   const rule = marriageRule(g.religion||"lain-lain", cand.religion);
   if (rule.mixedIslam) return agamaBincangEvent(g,cand);
   if (!rule.same) return pasanganMajlisEvent(g,cand);
-  const first = cand.name.split(" ")[0];
+  const first = shortNameOf(cand.name, cand.familyBg);
   return { id:"pasangan-serius", category:"Percintaan", title:"Hubungan Makin Serius",
     text:`Kau dan ${first} makin serius. Keluarga korang dah mula bertanya bila nak kahwin.`,
     choices:[
@@ -9571,7 +9542,7 @@ function pasanganSeriusEvent(g:Game):PendingEvent|null {
     ]};
 }
 function pasanganMajlisEvent(g:Game, cand:Character):PendingEvent {
-  const first = cand.name.split(" ")[0];
+  const first = shortNameOf(cand.name, cand.familyBg);
   const kahwin = (label:string,cost:number,majlis:string):Choice => ({label,
     sub:`Lebih kurang ${rm(cost)}`,
     outcome:`Korang bincang majlis, makanan, perayaan dan cara besarkan anak nanti, lepas tu berkahwin. ${familyReactionText(g,cand)} Lepas kahwin, hidup dan belanja korang berkongsi.`,
@@ -9596,7 +9567,7 @@ function pasanganMajlisEvent(g:Game, cand:Character):PendingEvent {
 function agamaProsesEvent(g:Game):PendingEvent|null {
   const cand = partnerNpc(g);
   if (!cand) return null;
-  const first = cand.name.split(" ")[0];
+  const first = shortNameOf(cand.name, cand.familyBg);
   if (g.religion!=="Islam" && cand.religion==="Islam"){
     return { id:"agama-proses", category:"Percintaan", title:"Keputusan Tentang Islam",
       text:`Setahun kau belajar dan fikir pasal Islam. ${first} tak pernah paksa — keputusan ni memang di tangan kau.`,
@@ -9706,7 +9677,7 @@ function pasanganEvent(g:Game):PendingEvent {
   if (!rule.same){
     const ev = pasanganMajlisEvent(g,cand);
     return {...ev, title:"Hubungan Makin Serius",
-      text:`Kau dan ${cand.name.split(" ")[0]} makin serius. Keluarga korang dah mula bertanya bila nak kahwin.`};
+      text:`Kau dan ${shortNameOf(cand.name, cand.familyBg)} makin serius. Keluarga korang dah mula bertanya bila nak kahwin.`};
   }
   const ev = pasanganSeriusEvent(g);
   if (ev) return {...ev, id:"pasangan"};
@@ -9714,7 +9685,7 @@ function pasanganEvent(g:Game):PendingEvent {
 }
 function anakEvent(g:Game):PendingEvent {
   const sp=g.npcs?.find(n=>n.id===g.spouseId);
-  const spouseFirst=sp?sp.name.split(" ")[0]:"pasangan kau";
+  const spouseFirst=sp?shortNameOf(sp.name, sp.familyBg):"pasangan kau";
   const kids=livingChildren(g);
   const kidCount=kids.length;
   const youngest=kidCount?Math.min(...kids.map(k=>k.age)):null;
@@ -10106,22 +10077,26 @@ function newGameCore(manualName:string, gender:string, state:string, family:Game
   const seed = rngHolder.rngSeed;
   const districtFinal = district && (DISTRICTS[state]||[]).includes(district)
     ? district : pick(DISTRICTS[state]||[state]);
-  const fam = bundle ? (manualName.trim() && manualName.trim()!==bundle.playerName
-      ? {...bundle, playerName:manualName.trim(), playerShort:manualName.trim().split(" ")[0]}
+  const manualClean = normalizeNameInput(manualName);
+  const fam = bundle ? (manualClean && manualClean!==bundle.playerName
+      ? {...bundle, playerName:manualClean, playerShort:shortNameOf(manualClean, bundle.fatherGroup)}
       : bundle)
-    : generateFamily(asal, gender, manualName);
+    : generateFamily(asal, gender, manualClean);
   const name = fam.playerName;
   const merantau = merantauText(fam, state);
   const mother = makePerson(fam.motherName, rnd(24,38), startAge, rnd(65,85),
     religionProfile(fam.motherReligion||fam.religion));
   const father = makePerson(fam.fatherName, rnd(26,42), startAge, rnd(60,82),
     religionProfile(fam.fatherReligion||fam.religion));
-  let friendName = randomFriendName(state);
-  const familyGivens = new Set([name,mother.name,father.name]
-    .map(n=>nameKey(givenPartOf(n))));
+  let friendName = randomFriendName(state, ()=>rand(rngHolder));
+  const familyGivens = new Set([
+    [name, fam.fatherGroup],
+    [mother.name, fam.motherGroup],
+    [father.name, fam.fatherGroup],
+  ].map(([n, grp])=>nameKey(givenPartOf(n, grp))));
   for (let i=0;i<60 && ([name,mother.name,father.name].includes(friendName.full)
-      || familyGivens.has(nameKey(givenPartOf(friendName.full))));i++)
-    friendName = randomFriendName(state);
+      || familyGivens.has(nameKey(givenPartOf(friendName.full, friendName.group))));i++)
+    friendName = randomFriendName(state, ()=>rand(rngHolder));
   /* sebelum pilihan pertama umur 7, kawan belum berkenalan — nilai ditetapkan oleh pilihan itu */
   const friend = makePerson(friendName.full, 0, startAge, startAge>=16?rnd(62,82):0,
     {religion:friendName.religion,religiosity:friendName.religiosity,
@@ -15320,7 +15295,7 @@ function deterministicNameReplacement(pool:string[], forbidden:Set<string>, seed
       const idx=(offset+k)%total;
       const head=heads[Math.floor(idx/tails.length)];
       const tail=tails[idx%tails.length];
-      if (nameKey(head)===nameKey(tail)) continue;
+      if (isAwkwardNameCombo(head, tail)) continue;
       const combo=`${head} ${tail}`;
       if (!forbidden.has(nameKey(combo))) return combo;
     }
@@ -15394,7 +15369,8 @@ function repairFamilyNames(g:any){
             fatherFirstPool(group,n.religion||g.religion||"lain-lain"),forb,
             `${g.seed||0}|datuk-${side}|${old}`);
         }
-        n.name=`${parentParsed.patronymic} ${parsed.connector||"bin"} ${pat}`;
+        const fallbackConn = defaultConnectorFor(group, n.religion||g.religion, "Lelaki") || "bin";
+        n.name=`${parentParsed.patronymic} ${parsed.connector||fallbackConn} ${pat}`;
         replacements.push([old,n.name]);
         continue;
       }
@@ -15454,7 +15430,7 @@ function migrateSave /* audit story */ /*probe*/(raw:any):Game {
   g.tierCCount = Math.max(240, Math.min(360, asNum(g.tierCCount, TIER_C_AGGREGATE) || TIER_C_AGGREGATE));
   g.npcCounter = Math.max(0, asNum(g.npcCounter, 0));
   g.age = Math.max(0, Math.min(120, asNum(g.age, 0)));
-  g.nameShort = typeof g.nameShort==="string" && g.nameShort ? g.nameShort : g.name.split(" ")[0];
+  g.nameShort = typeof g.nameShort==="string" && g.nameShort ? g.nameShort : shortNameOf(g.name, familyGroupsOf(g).father);
   g.friendShort = typeof g.friendShort==="string" && g.friendShort ? g.friendShort : "Kawan";
   g.birthDate = typeof g.birthDate==="string" ? g.birthDate : "";
   /* simpanan lama tiada tahun lahir: anggarkan dari umur semasa sekali,
@@ -18056,10 +18032,10 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
   };
 
   const start = (age:number) => {
-    /* ISU-09: nama kosong/whitespace tidak mula dan tidak guna
-       nama janaan lama secara senyap. */
-    if (!name.trim()){
-      setNameError("Sila isi nama atau tekan Rawak.");
+    /* ISU-09 + audit nama: sahkan nama kosong/rosak/penanda berganda */
+    const check = validatePlayerName(name);
+    if (!check.valid){
+      setNameError(check.error || "Sila isi nama atau tekan Rawak.");
       setConfirmStartAge(null);
       document.getElementById("nama-watak")?.focus();
       return;
@@ -18079,13 +18055,14 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
     setUndoStack([]); /* hidup baharu: snapshot hidup lama tidak dibawa */
     setTutorialStep(age===0 ? 0 : null);
     setScreen("game");
-    setGame(newGame(nameAuto ? "" : name.trim(), gender, stateSel, family, age, asalSel, identity, districtSel, creationRngRef.current||creationRng));
+    setGame(newGame(nameAuto ? "" : check.normalized, gender, stateSel, family, age, asalSel, identity, districtSel, creationRngRef.current||creationRng));
   };
   /* Dari Cipta Watak: kalau ada hidup tersimpan di belakang, minta
      pengesahan dahulu sebelum hidup lama diganti. */
   const requestStart = (age:number) => {
-    if (!name.trim()){
-      setNameError("Sila isi nama atau tekan Rawak.");
+    const check = validatePlayerName(name);
+    if (!check.valid){
+      setNameError(check.error || "Sila isi nama atau tekan Rawak.");
       document.getElementById("nama-watak")?.focus();
       return;
     }
@@ -19337,7 +19314,7 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
               {selected.relations.filter(r=>r.id!=="player").length>0 && (
                 <li><b>Kenalan dia:</b> {selected.relations.filter(r=>r.id!=="player").slice(0,4).map(r=>{
                   const other=(game.npcs||[]).find(n=>n.id===r.id);
-                  return other?`${other.name.split(" ")[0]} (${r.kind.toLowerCase()})`:null;
+                  return other?`${shortNameOf(other.name, other.familyBg)} (${r.kind.toLowerCase()})`:null;
                 }).filter(Boolean).join(", ")||"—"}</li>)}
             </ul>
             <div className="mt-2 h-2 rounded-full" style={{background:"#fff"}}>
@@ -20836,4 +20813,44 @@ export default function App() {
       <AppInner key={epoch} skipSave={skipSave}/>
     </AppErrorBoundary>
   );
+}
+
+/* Standalone test pipeline accessor used by scripts/run-tests.mjs
+   so src/engine/testSuite.ts runs against the exact production engine
+   outside the browser without mocks or duplicated logic. */
+export function createEnginePipeline() {
+  return {
+    newGame,
+    ageUp,
+    advanceMonth,
+    choose,
+    migrateSave,
+    choiceLockReason,
+    clone,
+    nameEngine: {
+      generateFamily,
+      identityWithGender,
+      randomFriendName,
+      buildPersonName,
+      childFullName,
+      parsePersonName,
+      givenPartOf,
+      composePersonName,
+      repairFamilyNames,
+      pickDistinctName,
+      deterministicNameReplacement,
+      inferReligionFromName,
+      familyNpcNameOpts,
+      uniqueNpcName,
+      givenPoolFor,
+      fatherFirstPool,
+      motherGivenPool,
+      surnamePool,
+      withSeededRandom,
+      makeCreationRng,
+      NAMA_KUMPULAN,
+      MUSLIM_GIVEN_M,
+      SIKH_GIVEN_M,
+    },
+  };
 }
