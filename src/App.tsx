@@ -169,6 +169,19 @@ function registerPwaServiceWorker(onUpdate:(worker:any)=>void){
     }).catch(()=>{ /* tiada sw.js dalam hosting ini — main seperti biasa */ });
   } catch { /* senyap */ }
 }
+async function checkVersionEndpoint(): Promise<boolean> {
+  try {
+    if (typeof window === "undefined" || typeof fetch !== "function") return false;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return false;
+    const res = await fetch(`./version.json?t=${Date.now()}`, { cache: "no-store" });
+    if (!res.ok) return false;
+    const data = await res.json();
+    const remoteVersion = typeof data?.version === "string" ? data.version.trim() : "";
+    return Boolean(remoteVersion && remoteVersion !== APP_VERSION);
+  } catch {
+    return false;
+  }
+}
 
 /* Logo rasmi HidupKu MY — arah Jalan Hidup: jalan berliku kuning kunyit
    dari titik krim ke matahari oren bata, daun hijau dan corak tenunan.
@@ -180,6 +193,35 @@ function BrandMark({className}:{className:string}) {
 }
 function BrandWordmark({className}:{className:string}) {
   return <ClayLogo className={className}/>;
+}
+function StatusBadge({audioOn, version}:{audioOn:boolean; version:string}) {
+  const formatTime = () => {
+    try {
+      return new Date().toLocaleTimeString("ms-MY",{hour:"2-digit",minute:"2-digit"});
+    } catch {
+      return "";
+    }
+  };
+  const [clockText, setClockText] = useState(formatTime);
+  useEffect(()=>{
+    const update = () => setClockText(formatTime());
+    update();
+    const id = setInterval(update, 30000);
+    return () => clearInterval(id);
+  },[]);
+  return (
+    <div aria-hidden className="pointer-events-none flex shrink-0 justify-center px-3 pb-1 pt-2 lg:fixed lg:right-5 lg:top-5 lg:z-[60] lg:p-0">
+      <div className="inline-flex max-w-full items-center gap-2 rounded-full bg-white/90 px-4 py-1.5 shadow-lg lg:py-2">
+        <span
+          className={`${audioOn?"pulse-dot ":""}h-2.5 w-2.5 shrink-0 rounded-full`}
+          style={{background: audioOn ? "#86B69C" : "#B8AC9B"}}
+        />
+        <span className="font-clay truncate text-[11px] font-bold tracking-wider" style={{color:"#4A3F35"}}>
+          HIDUPKUMY v{version} • {audioOn ? "AUDIO" : "SENYAP"}{clockText ? ` · ${clockText}` : ""}
+        </span>
+      </div>
+    </div>
+  );
 }
 /* 3.4.29: logo tabung simpanan — silinder tin/buluh dengan lubang
    slot syiling di atas dan sekeping syiling emas, gaya bersih ikut
@@ -17953,7 +17995,7 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
             if (reg?.waiting && navigator.serviceWorker.controller) {
               pwaWaitingWorkerRef.current = reg.waiting;
               setUpdateReady(true);
-              if (manual) setClayToast("✨ Versi baru telah tersedia! Sila muat semula.");
+              if (manual) setClayToast({ icon: "✨", text: "Versi baru telah tersedia! Sila muat semula." });
             }
           }).catch(() => {});
         }
@@ -17961,9 +18003,9 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
       checkVersionEndpoint().then((hasNew) => {
         if (hasNew) {
           setUpdateReady(true);
-          if (manual) setClayToast("✨ Versi baru telah tersedia! Sila muat semula.");
+          if (manual) setClayToast({ icon: "✨", text: "Versi baru telah tersedia! Sila muat semula." });
         } else if (manual) {
-          setClayToast(`Anda sedang menggunakan versi terkini (v${APP_VERSION}).`);
+          setClayToast({ icon: "✅", text: `Anda sedang menggunakan versi terkini (v${APP_VERSION}).` });
         }
       });
     };
@@ -18421,12 +18463,6 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
   const shell = (children:any, full=false, wide=false) => (
     <div data-safe-area-inset-root className="clay-shell flex h-[100dvh] flex-col overflow-x-clip"
       style={{boxSizing:"border-box", paddingTop:"var(--safe-area-inset-top)"}}>
-      <div aria-hidden className="pointer-events-none fixed right-5 top-5 z-[60] hidden items-center gap-2 rounded-full bg-white/90 px-4 py-2 shadow-lg lg:flex">
-        <span className="pulse-dot h-2.5 w-2.5 rounded-full" style={{background:"#86B69C"}}/>
-        <span className="font-clay text-[11px] font-bold tracking-wider" style={{color:"#4A3F35"}}>
-          COZY CLAY 3D • AUDIO · {new Date().toLocaleTimeString("ms-MY",{hour:"2-digit",minute:"2-digit"})}
-        </span>
-      </div>
       <ClayToast toast={clayToast}/>
       {showInstallPromptModal && !isStandalone && (
         <div className="fadein fixed inset-x-0 bottom-0 z-[70] p-4 sm:flex sm:justify-center">
@@ -18512,6 +18548,7 @@ function AppInner({skipSave=false}:{skipSave?:boolean}) {
           </>)}
         </div>
       )}
+      <StatusBadge audioOn={sfxOn || bgmOn} version={APP_VERSION}/>
       <div className={`clay-phone ${full?"":"clay-phone-scroll"} mx-auto min-h-0 w-full flex-1 ${full?"overflow-hidden":"overflow-y-auto"}`}
         style={full
           ? {}
